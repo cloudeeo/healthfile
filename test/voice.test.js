@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { voiceModels, checkWav, forSpeech } from '../src/voice.js';
+import { voiceModels, checkWav } from '../src/voice.js';
+import { speakable, numberWords } from '../src/speech.js';
 import { encodeWav, splitSentences } from '../public/audio.js';
 import { loadConfig } from '../src/config.js';
 import { startServer } from '../src/server.js';
@@ -32,7 +33,14 @@ test('the recording: 16 kHz mono 16-bit, between 0.3 and 30 s', () => {
 });
 
 test('what is read aloud: no citation marks, and sentences split for reading', () => {
-  assert.equal(forSpeech('LDL 145 mg/dL il 1 settembre 2026 [1]. Prima 147 [2][3].'), 'LDL 145 mg/dL il 1 settembre 2026. Prima 147.');
+  // what Supertonic reads well: words, not digits, units and dates
+  assert.equal(speakable('LDL 145 mg/dL il 2026-09-01 [1]. Prima 147 [2][3].', 'it'), 'LDL centoquarantacinque milligrammi per decilitro il primo settembre duemilaventisei. Prima centoquarantasette.');
+  assert.equal(speakable('15,7 g/dL il 03.09.2024 [1](#/doc/x)', 'it'), 'quindici virgola sette grammi per decilitro il tre settembre duemilaventiquattro');
+  assert.equal(speakable('97 µg/dL, 130/83 mmHg, 5,8%', 'it'), 'novantasette microgrammi per decilitro, centotrenta su ottantatré millimetri di mercurio, cinque virgola otto per cento');
+  assert.equal(speakable('TSH 3,2 mU/L le 01.11.2025', 'fr'), 'TSH trois virgule deux milli-unités par litre le premier novembre deux mille vingt-cinq');
+  assert.equal(speakable('HbA1c 5.6% (range 4.0 - 5.6)', 'en'), 'HbA1c five point six percent (range four point zero to five point six)');
+  assert.deepEqual([21, 23, 28, 180, 2788].map((n) => numberWords(n, 'it')), ['ventuno', 'ventitré', 'ventotto', 'centottanta', 'duemilasettecentottantotto']);
+  assert.deepEqual([21, 71, 80, 81, 91].map((n) => numberWords(n, 'fr')), ['vingt-et-un', 'soixante-et-onze', 'quatre-vingts', 'quatre-vingt-un', 'quatre-vingt-onze']);
   const { sentences } = splitSentences('L’ultimo TSH è 3,0 mU/L. Era 3.2 nel 2024.', { final: true });
   assert.deepEqual(sentences, ['L’ultimo TSH è 3,0 mU/L.', 'Era 3.2 nel 2024.']);
 });

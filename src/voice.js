@@ -53,17 +53,6 @@ export function checkWav(buf) {
   return { ok: true, seconds: Math.round(seconds * 10) / 10 };
 }
 
-/** Plain text for the speech model: no citation marks, no markup. */
-export function forSpeech(text) {
-  return String(text ?? '')
-    .replace(/\[\d+\]/g, '')
-    .replace(/[*_`#>]+/g, ' ')
-    .replace(/\s+([.,;:!?])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, SPEAK_MAX_CHARS);
-}
-
 async function auth(qvac, deps) {
   if (!qvac.keyFile) return {};
   const key = String(await deps.readFile(qvac.keyFile, 'utf8')).trim();

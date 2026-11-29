@@ -11,7 +11,8 @@ import { toMeasurement } from './analytes.js';
 import { listModels } from './llm/client.js';
 import { LANGS } from './config.js';
 import { ask, questionLang } from './ask.js';
-import { voiceModels, checkWav, transcribe, speak, forSpeech, WAV_MAX_BYTES } from './voice.js';
+import { voiceModels, checkWav, transcribe, speak, WAV_MAX_BYTES } from './voice.js';
+import { speakable } from './speech.js';
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PUBLIC_DIR = join(ROOT, 'public');
@@ -282,7 +283,7 @@ export function createHandler({ config, store, ingestor, deps, search }) {
         const b = await jsonBody(req, res, 16 * 1024);
         if (!b) return;
         const lang = LANGS.includes(b.lang) ? b.lang : config.lang;
-        const text = forSpeech(b.text);
+        const text = speakable(b.text, lang);
         if (!text) return sendJson(res, 400, { error: 'text is required' });
         const mm = await models();
         const model = voiceModels(config, mm.ok ? mm.models : [], lang).tts;
