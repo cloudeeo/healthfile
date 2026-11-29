@@ -298,3 +298,17 @@ form.ask .btn:disabled { opacity: 0.6; cursor: default; }
 .answer.pending .hint { animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.4; } }
 .answer .error { color: var(--critical); }
+
+/* Voice */
+.askline { display: flex; gap: 10px; align-items: flex-start; }
+.askline textarea { flex: 1; }
+.micbox { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 64px; }
+button.mic { --level: 0; width: 56px; height: 56px; border-radius: 50%; border: 1px solid var(--rule-strong); background: var(--surface-2); font-size: 24px; cursor: pointer; display: grid; place-items: center; transition: box-shadow 0.08s linear; }
+button.mic[data-mode="rec"] { background: var(--critical); color: #fff; border-color: var(--critical); box-shadow: 0 0 0 calc(4px + var(--level) * 14px) color-mix(in srgb, var(--critical) 28%, transparent); font-size: 20px; }
+button.mic[data-mode="busy"] { opacity: 0.6; cursor: default; animation: pulse 1.2s ease-in-out infinite; }
+.mic-note { font-size: 11.5px; color: var(--ink-3); text-align: center; max-width: 90px; line-height: 1.25; }
+.answer-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.answer-foot .meta { margin: 0; }
+
+.field.aliases { max-width: 420px; }
+.field.aliases input { width: 100%; box-sizing: border-box; }

@@ -53,6 +53,11 @@ test('people and tests named in a question', () => {
   const people = [{ id: 'a', name: 'Marco Bellandi' }, { id: 'b', name: 'Giulia Ferrante' }];
   assert.deepEqual(peopleIn('Qual è l’ultimo LDL di Marco?', people).map((p) => p.id), ['a']);
   assert.deepEqual(peopleIn('Chi ha la vitamina D bassa?', people), []);
+  // what the family calls someone
+  const withAlias = [...people, { id: 'c', name: 'Adele Ferrante', aliases: 'nonna, grandma' }];
+  assert.deepEqual(peopleIn('La nonna può smettere il Lisinopril?', withAlias).map((p) => p.id), ['c']);
+  assert.deepEqual(peopleIn('Can Grandma stop it?', withAlias).map((p) => p.id), ['c']);
+  assert.deepEqual(peopleIn('Il nonnino?', withAlias), []);
   assert.deepEqual(analytesIn('colesterolo LDL'), ['ldl']);
   assert.deepEqual(analytesIn('emoglobina glicata di Adele'), ['hba1c']);
   assert.deepEqual(analytesIn('colesterolo e trigliceridi').sort(), ['cholesterol_total', 'triglycerides']);

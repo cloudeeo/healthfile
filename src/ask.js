@@ -75,12 +75,15 @@ const KIND_WORDS = [
 
 /** People a question names, by full name or first name. */
 export function peopleIn(question, people) {
-  const q = normalise(question);
+  const q = ` ${normalise(question)} `;
   const found = [];
   for (const p of people) {
     const full = normalise(p.name);
     const first = full.split(' ')[0];
-    if ((full && q.includes(full)) || (first.length >= 3 && new RegExp(`\\b${first}\\b`).test(q))) found.push(p);
+    // the names the family uses for them: "nonna", "grandma", "mamie"
+    const also = String(p.aliases ?? '').split(',').map((a) => normalise(a)).filter((a) => a.length >= 2);
+    const names = [full, first.length >= 3 ? first : null, ...also].filter(Boolean);
+    if (names.some((n) => q.includes(` ${n} `))) found.push(p);
   }
   return found;
 }
@@ -268,7 +271,7 @@ export async function ask({ store, search, config, deps, question, personId = nu
     timeoutMs: 120_000,
     messages: [
       { role: 'system', content: ASK_PROMPT },
-      { role: 'user', content: `Today is ${today}. Family: ${people.map((p) => p.name).join(', ')}.\n\nSOURCES\n${text}\n\nQUESTION: ${q}` },
+      { role: 'user', content: `Today is ${today}. Family: ${people.map((p) => (p.aliases ? `${p.name} (also called ${p.aliases})` : p.name)).join(', ')}.\n\nSOURCES\n${text}\n\nQUESTION: ${q}` },
     ],
   });
   if (!r.ok) return { ok: false, status: 502, error: r.error };

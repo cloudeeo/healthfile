@@ -46,6 +46,11 @@ OpenAI-compatible API on the same machine:
   to its document. What is not in the archive is said to be missing, and
   questions about what to do, take or stop get a fixed answer that sends
   them to the doctor.
+- **Voice:** on the Ask page the question can be spoken: the phone records
+  it, TranscribePsy (or Whisper when it is not served) turns it into text,
+  and the answer is read aloud with Supertonic, sentence by sentence, the
+  next one synthesised while the current one plays. People can carry the
+  names the family uses ("nonna", "grandma"), so a question can say them.
 - **Next:** MedPsy to explain a report in plain words.
 
 ## How well it reads
@@ -158,9 +163,8 @@ while giving a family most of the value. [SPEC.md](SPEC.md) section 9 says why.
 ## Status
 
 M1 of [SPEC.md](SPEC.md): ingestion, review, people, timeline, values and
-series. M2 in progress: Ask with citations is in and measured (below); voice
-comes next. After that: explain with MedPsy, reminders and the export for the
-doctor (M3).
+series. M2: Ask with citations, measured (below), and voice. Next: explain
+with MedPsy, reminders and the export for the doctor (M3).
 
 ## Run
 
@@ -188,6 +192,7 @@ Configuration is by environment (see [deploy/healthfile.service](deploy/healthfi
 | `READER_MODEL` | `qwen35-4b` | The vision model that reads pages (needs a projector: `projectionModelSrc` in the serve config). |
 | `WRITER_MODEL` | `qwen35-4b` | Repairs malformed JSON; answers questions from M2. |
 | `EMBED_MODEL` | `embgemma` | Embeddings for search. |
+| `STT_MODEL` | unset | Speech recognition for spoken questions; unset: `transcribepsy` when qvac serve has it, else `whisper-<lang>`. Speech uses `tts-<lang>`. The microphone needs the page over https (Tailscale serve). |
 | `EXPLAIN_MODEL` | `medpsy` | MedPsy alias for M3; empty hides the feature. |
 | `LANG_DEFAULT` | `it` | The family's language; each browser can change it (it / fr / en). |
 | `MAX_FILE_MB`, `MAX_PAGES` | `20`, `30` | Upload limits. |

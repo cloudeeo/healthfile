@@ -8,6 +8,7 @@
 //   #/person/<id>/series/<analyte>  one value over time
 
 import { implausible } from './plausible.js';
+import { Recorder, Reader, micSupported } from './voice.js';
 import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmtNumber, UI_LANGS } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -265,13 +266,14 @@ function illustration() {
 function addPersonDialog() {
   const name = el('input', { type: 'text', autocomplete: 'off', required: true });
   const born = el('input', { type: 'date' });
+  const aliases = el('input', { type: 'text', autocomplete: 'off', maxlength: 120, placeholder: t('people.aliasesHint') });
   const card = el('section', { class: 'card' },
     el('h2', {}, t('people.add')),
     el('form', { class: 'form', onsubmit: async (e) => {
       e.preventDefault();
       if (!name.value.trim()) return;
       try {
-        await api('people', { method: 'POST', body: { name: name.value.trim(), born: born.value || null, color: PERSON_COLORS[state.people.length % PERSON_COLORS.length] } });
+        await api('people', { method: 'POST', body: { name: name.value.trim(), born: born.value || null, aliases: aliases.value, color: PERSON_COLORS[state.people.length % PERSON_COLORS.length] } });
         await refresh();
         render();
       } catch (err) {
@@ -279,6 +281,7 @@ function addPersonDialog() {
       }
     } },
       el('div', { class: 'grid-2' }, el('label', { class: 'field' }, el('span', { text: t('people.name') }), name), el('label', { class: 'field' }, el('span', { text: t('people.born') }), born)),
+      el('label', { class: 'field mb' }, el('span', { text: t('people.aliases') }), aliases),
       el('div', { class: 'row-actions' }, el('button', { type: 'submit', class: 'chip primary', text: t('common.save') }), el('button', { type: 'button', class: 'chip', text: t('common.cancel'), onclick: () => render() }))));
   view.prepend(card);
   name.focus();
@@ -528,7 +531,41 @@ function answerCard(a) {
         el('span', { class: 'r' }, c.date ? fmtDate(c.date) : t('timeline.undated')),
         el('span', { class: 'd', text: [p?.name, c.issuer].filter(Boolean).join(' · ') })));
     }))] : null,
-    el('p', { class: 'meta', text: t('ask.time', { s: (r.ms / 1000).toFixed(1) }) }));
+    el('div', { class: 'answer-foot' },
+      voiceFor(r.lang)?.tts && (r.answer || '').trim() ? readButton(a) : null,
+      el('p', { class: 'meta', text: [a.heard ? t('ask.heardIn', { s: (a.heard.ms / 1000).toFixed(1) }) : null, t('ask.time', { s: (r.ms / 1000).toFixed(1) })].filter(Boolean).join(' · ') })));
+}
+
+const voiceFor = (lang) => state.status?.voice?.[lang] ?? null;
+
+// one reader for the page: reading a new answer stops the one before
+const reader = new Reader({
+  fetchAudio: (text, signal) => fetch('api/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, lang: reader.lang }), signal }),
+  onState: (st, err) => {
+    reader.state = st;
+    for (const b of document.querySelectorAll('.read-aloud')) paintRead(b);
+    if (st === 'error') toast(err);
+  },
+});
+
+function paintRead(b) {
+  const on = reader.state === 'loading' || reader.state === 'playing';
+  b.textContent = on ? `■ ${reader.state === 'loading' ? t('ask.reading') : t('ask.stopReading')}` : `🔊 ${t('ask.read')}`;
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function readButton(a) {
+  const b = el('button', { type: 'button', class: 'chip read-aloud', onclick: () => {
+    if (reader.state === 'loading' || reader.state === 'playing') return reader.stop();
+    readAnswer(a);
+  } });
+  paintRead(b);
+  return b;
+}
+
+function readAnswer(a) {
+  reader.lang = a.result.lang;
+  reader.read(a.result.answer);
 }
 
 function renderAsk() {
@@ -537,11 +574,11 @@ function renderAsk() {
   const input = el('textarea', { rows: 2, maxlength: 400, placeholder: t('ask.placeholder'), 'aria-label': t('ask.title') });
   const out = el('div', { class: 'answers' }, state.ask ? answerCard(state.ask) : null);
   const send = el('button', { type: 'submit', class: 'btn', text: t('ask.send') });
-  const go = async (question) => {
+  const go = async (question, { heard = null, speak = false } = {}) => {
     question = question.trim();
     if (!question) return;
     input.value = question;
-    const a = { question, personId: person.value || null, pending: true };
+    const a = { question, personId: person.value || null, pending: true, heard };
     state.ask = a;
     send.disabled = true;
     out.replaceChildren(answerCard(a));
@@ -553,9 +590,59 @@ function renderAsk() {
     a.pending = false;
     send.disabled = false;
     if (state.ask === a) out.replaceChildren(answerCard(a));
+    // a spoken question gets a spoken answer
+    if (speak && a.result?.answer && voiceFor(a.result.lang)?.tts) readAnswer(a);
   };
+  // the microphone: tap to talk, tap again to stop; the question is transcribed, sent, and its answer read aloud
+  const mic = el('button', { type: 'button', class: 'mic', 'aria-label': t('ask.mic') });
+  const micNote = el('span', { class: 'mic-note' });
+  let rec = null;
+  const paintMic = (mode, extra = '') => {
+    mic.dataset.mode = mode;
+    mic.textContent = mode === 'rec' ? '■' : '🎤';
+    mic.disabled = mode === 'busy';
+    mic.setAttribute('aria-label', mode === 'rec' ? t('ask.micStop') : t('ask.mic'));
+    micNote.textContent = extra;
+  };
+  const stopAndSend = async () => {
+    const r = rec?.stop();
+    rec = null;
+    if (!r) return paintMic('idle');
+    paintMic('busy', t('ask.transcribing'));
+    try {
+      const res = await fetch(`api/voice/transcribe?lang=${getLang()}`, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: r.wav });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+      paintMic('idle');
+      if (!j.text) return;
+      await go(j.text, { heard: { ms: j.ms }, speak: true });
+    } catch (e) {
+      paintMic('idle');
+      toast(t('ask.micError', { error: e.message }));
+    }
+  };
+  mic.addEventListener('click', async () => {
+    if (rec) return stopAndSend();
+    reader.stop();
+    reader.unlock(); // inside the tap, so the answer may be read aloud later
+    rec = new Recorder({ onLevel: (lv, sec) => {
+      mic.style.setProperty('--level', lv.toFixed(2));
+      micNote.textContent = t('ask.listening', { s: Math.floor(sec) });
+    }, onMax: () => stopAndSend() });
+    try {
+      await rec.start();
+      paintMic('rec', t('ask.listening', { s: 0 }));
+    } catch (e) {
+      rec = null;
+      paintMic('idle');
+      toast(t('ask.micError', { error: e.message }));
+    }
+  });
+  paintMic('idle');
+  const sttReady = !!voiceFor(getLang())?.stt;
+  const micBox = sttReady ? (micSupported() ? el('div', { class: 'micbox' }, mic, micNote) : el('p', { class: 'hint', text: t('ask.micInsecure') })) : null;
   const form = el('form', { class: 'ask', onsubmit: (e) => (e.preventDefault(), go(input.value)) },
-    input,
+    el('div', { class: 'askline' }, input, micBox),
     el('div', { class: 'row' }, el('label', { class: 'field' }, el('span', { text: t('ask.person') }), person), send));
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -584,8 +671,19 @@ async function renderPerson({ id }) {
   const paintList = () => list.replaceChildren(...docs.filter((d) => !kind || d.kind === kind).map(docItem));
   paintList();
   const filter = el('select', { 'aria-label': t('timeline.filter'), onchange: (e) => ((kind = e.target.value), paintList()) }, el('option', { value: '', text: t('timeline.allKinds') }), [...new Set(docs.map((d) => d.kind))].map((k) => el('option', { value: k, text: kindName(k) })));
+  // "also called": saved when the field is left, so Ask understands "la nonna"
+  const aliases = el('input', { type: 'text', value: p.aliases || '', maxlength: 120, placeholder: t('people.aliasesHint'), onchange: async (e) => {
+    try {
+      await api(`people/${id}`, { method: 'PATCH', body: { aliases: e.target.value } });
+      await refresh();
+      toast('✓');
+    } catch (err) {
+      toast(err.message);
+    }
+  } });
   const header = el('section', { class: 'card' },
-    el('h2', {}, el('span', { class: 'av small', style: { background: colorOf(p) }, text: initials(p.name) }), p.name, el('span', { class: 'sub' }, p.born ? fmtDate(p.born) + ' · ' : '', t('people.docs', { n: docs.length }))));
+    el('h2', {}, el('span', { class: 'av small', style: { background: colorOf(p) }, text: initials(p.name) }), p.name, el('span', { class: 'sub' }, p.born ? fmtDate(p.born) + ' · ' : '', t('people.docs', { n: docs.length }))),
+    el('label', { class: 'field aliases' }, el('span', { text: t('people.aliases') }), aliases));
   const values = el('section', { class: 'card' },
     el('h2', {}, t('values.title')),
     analytes.length ? el('div', { class: 'analytes' }, analytes.map((a) => {

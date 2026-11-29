@@ -84,12 +84,33 @@ export function mockDeps({ readerMs = 1200, noise = 0.1, truthFile } = {}) {
       const u = new URL(url);
       calls.push({ path: u.pathname, hasAuth: !!init.headers?.Authorization });
       if (u.pathname.endsWith('/models')) {
-        return Response.json({ object: 'list', data: ['qwen35-4b', 'embgemma', 'medpsy', 'botpsy', 'whisper-it', 'tts-it'].map((id) => ({ id, object: 'model', state: 'ready' })) });
+        return Response.json({ object: 'list', data: ['qwen35-4b', 'embgemma', 'medpsy', 'botpsy', 'whisper-it', 'whisper-fr', 'whisper-en', 'tts-it', 'tts-fr', 'tts-en'].map((id) => ({ id, object: 'model', state: 'ready' })) });
       }
       if (u.pathname.endsWith('/embeddings')) {
         const body = JSON.parse(init.body);
         const input = Array.isArray(body.input) ? body.input : [body.input];
         return Response.json({ object: 'list', data: input.map((t, index) => ({ index, embedding: hashVector(t) })) });
+      }
+      if (u.pathname.endsWith('/audio/transcriptions')) {
+        // the mock hears the same question every time
+        return Response.json({ text: process.env.MOCK_HEARD || 'Qual è l’ultimo TSH di Giulia?' });
+      }
+      if (u.pathname.endsWith('/audio/speech')) {
+        const n = 16000 * 0.5;
+        const wav = Buffer.alloc(44 + n * 2);
+        wav.write('RIFF', 0, 'latin1');
+        wav.writeUInt32LE(36 + n * 2, 4);
+        wav.write('WAVEfmt ', 8, 'latin1');
+        wav.writeUInt32LE(16, 16);
+        wav.writeUInt16LE(1, 20);
+        wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(16000, 24);
+        wav.writeUInt32LE(32000, 28);
+        wav.writeUInt16LE(2, 32);
+        wav.writeUInt16LE(16, 34);
+        wav.write('data', 36, 'latin1');
+        wav.writeUInt32LE(n * 2, 40);
+        return new Response(wav, { headers: { 'Content-Type': 'audio/wav' } });
       }
       if (u.pathname.endsWith('/chat/completions')) {
         const body = JSON.parse(init.body);

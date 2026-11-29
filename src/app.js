@@ -10,7 +10,8 @@ import { ACCEPTED } from './ingest/pages.js';
 import { toMeasurement } from './analytes.js';
 import { listModels } from './llm/client.js';
 import { LANGS } from './config.js';
-import { ask } from './ask.js';
+import { ask, questionLang } from './ask.js';
+import { voiceModels, checkWav, transcribe, speak, forSpeech, WAV_MAX_BYTES } from './voice.js';
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PUBLIC_DIR = join(ROOT, 'public');
@@ -112,6 +113,8 @@ export function createHandler({ config, store, ingestor, deps, search }) {
       outboundCalls: 0,
       kinds: KINDS,
       langs: LANGS,
+      /** per language, the speech models ready in qvac serve (null: that half of voice is off) */
+      voice: Object.fromEntries(LANGS.map((l) => [l, voiceModels(config, m.ok ? m.models : [], l)])),
     };
   }
 
@@ -218,7 +221,7 @@ export function createHandler({ config, store, ingestor, deps, search }) {
           const name = str(b.name, 80);
           if (!name) return sendJson(res, 400, { error: 'name is required' });
           if (b.born != null && !isoDate(b.born)) return sendJson(res, 400, { error: 'born must be YYYY-MM-DD' });
-          return sendJson(res, 201, store.addPerson({ name, born: b.born ?? null, color: str(b.color, 20) }));
+          return sendJson(res, 201, store.addPerson({ name, born: b.born ?? null, color: str(b.color, 20), aliases: typeof b.aliases === 'string' ? b.aliases : null }));
         }
         return send(res, 405, 'method not allowed', { Allow: 'GET, POST', 'Content-Type': 'text/plain' });
       }
@@ -234,7 +237,7 @@ export function createHandler({ config, store, ingestor, deps, search }) {
           const b = await jsonBody(req, res);
           if (!b) return;
           if (b.born != null && !isoDate(b.born)) return sendJson(res, 400, { error: 'born must be YYYY-MM-DD' });
-          return sendJson(res, 200, store.updatePerson(id, { name: b.name !== undefined ? str(b.name, 80) ?? undefined : undefined, born: b.born, color: b.color !== undefined ? str(b.color, 20) : undefined }));
+          return sendJson(res, 200, store.updatePerson(id, { name: b.name !== undefined ? str(b.name, 80) ?? undefined : undefined, born: b.born, color: b.color !== undefined ? str(b.color, 20) : undefined, aliases: typeof b.aliases === 'string' || b.aliases === null ? b.aliases : undefined }));
         }
         if (!mm[2] && m === 'DELETE') return sendJson(res, 200, { ok: store.removePerson(id) });
         return send(res, 405, 'method not allowed', { 'Content-Type': 'text/plain' });
@@ -250,7 +253,43 @@ export function createHandler({ config, store, ingestor, deps, search }) {
         const r = await ask({ store, search, config, deps, question: b.question, personId, lang: str(b.lang, 5) });
         if (!r.ok) return sendJson(res, r.status, { error: r.error });
         const { ok, ...body } = r;
+        // the language the answer is in, for reading it aloud
+        body.lang = questionLang(b.question) ?? (LANGS.includes(b.lang) ? b.lang : config.lang);
         return sendJson(res, 200, body);
+      }
+
+      // Voice: a spoken question to text, an answer to speech
+      if (p === '/api/voice/transcribe') {
+        if (m !== 'POST') return send(res, 405, 'method not allowed', { Allow: 'POST', 'Content-Type': 'text/plain' });
+        const lang = LANGS.includes(url.searchParams.get('lang')) ? url.searchParams.get('lang') : config.lang;
+        let wav;
+        try {
+          wav = await readBody(req, WAV_MAX_BYTES);
+        } catch (e) {
+          return sendJson(res, e?.code === 'ETOOBIG' ? 413 : 400, { error: e?.code === 'ETOOBIG' ? 'recording too long' : 'upload failed' });
+        }
+        const chk = checkWav(wav);
+        if (!chk.ok) return sendJson(res, 400, { error: chk.error });
+        const mm = await models();
+        const model = voiceModels(config, mm.ok ? mm.models : [], lang).stt;
+        if (!model) return sendJson(res, 503, { error: 'no speech recognition model ready' });
+        const r = await transcribe({ config, deps, model, wav });
+        if (!r.ok) return sendJson(res, 502, { error: r.error });
+        return sendJson(res, 200, { text: r.text, model, seconds: chk.seconds, ms: r.ms });
+      }
+      if (p === '/api/voice/speak') {
+        if (m !== 'POST') return send(res, 405, 'method not allowed', { Allow: 'POST', 'Content-Type': 'text/plain' });
+        const b = await jsonBody(req, res, 16 * 1024);
+        if (!b) return;
+        const lang = LANGS.includes(b.lang) ? b.lang : config.lang;
+        const text = forSpeech(b.text);
+        if (!text) return sendJson(res, 400, { error: 'text is required' });
+        const mm = await models();
+        const model = voiceModels(config, mm.ok ? mm.models : [], lang).tts;
+        if (!model) return sendJson(res, 503, { error: 'no speech model ready' });
+        const r = await speak({ config, deps, model, lang, text });
+        if (!r.ok) return sendJson(res, 502, { error: r.error });
+        return send(res, 200, r.audio, { 'Content-Type': 'audio/wav' });
       }
 
       // Documents

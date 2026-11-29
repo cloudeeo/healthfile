@@ -102,6 +102,9 @@ export class Store {
     const cols = this.db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name);
     if (!cols.includes('sha256')) this.db.exec('ALTER TABLE documents ADD COLUMN sha256 TEXT');
     this.db.exec('CREATE INDEX IF NOT EXISTS documents_sha256 ON documents(sha256)');
+    // M2: what the family calls a person ("nonna", "grandma"), so questions can say it
+    const pcols = this.db.prepare('PRAGMA table_info(people)').all().map((c) => c.name);
+    if (!pcols.includes('aliases')) this.db.exec('ALTER TABLE people ADD COLUMN aliases TEXT');
   }
 
   close() {
@@ -111,26 +114,26 @@ export class Store {
   // People -------------------------------------------------------------------
 
   listPeople() {
-    return this.db.prepare('SELECT id, name, born, color, created FROM people ORDER BY created').all();
+    return this.db.prepare('SELECT id, name, born, color, aliases, created FROM people ORDER BY created').all();
   }
 
   getPerson(id) {
-    return this.db.prepare('SELECT id, name, born, color, created FROM people WHERE id = ?').get(id) ?? null;
+    return this.db.prepare('SELECT id, name, born, color, aliases, created FROM people WHERE id = ?').get(id) ?? null;
   }
 
-  addPerson({ name, born = null, color = null }) {
+  addPerson({ name, born = null, color = null, aliases = null }) {
     // no colour given (the API, the corpus scripts): the next one of the page's palette
     if (!color) color = PERSON_COLORS[this.listPeople().length % PERSON_COLORS.length];
-    const p = { id: randomUUID(), name: String(name).trim(), born, color, created: nowIso() };
-    this.db.prepare('INSERT INTO people (id, name, born, color, created) VALUES (?, ?, ?, ?, ?)').run(p.id, p.name, p.born, p.color, p.created);
+    const p = { id: randomUUID(), name: String(name).trim(), born, color, aliases: cleanAliases(aliases), created: nowIso() };
+    this.db.prepare('INSERT INTO people (id, name, born, color, aliases, created) VALUES (?, ?, ?, ?, ?, ?)').run(p.id, p.name, p.born, p.color, p.aliases, p.created);
     return p;
   }
 
-  updatePerson(id, { name, born, color }) {
+  updatePerson(id, { name, born, color, aliases }) {
     const cur = this.getPerson(id);
     if (!cur) return null;
-    const next = { name: name ?? cur.name, born: born === undefined ? cur.born : born, color: color === undefined ? cur.color : color };
-    this.db.prepare('UPDATE people SET name = ?, born = ?, color = ? WHERE id = ?').run(next.name, next.born, next.color, id);
+    const next = { name: name ?? cur.name, born: born === undefined ? cur.born : born, color: color === undefined ? cur.color : color, aliases: aliases === undefined ? cur.aliases : cleanAliases(aliases) };
+    this.db.prepare('UPDATE people SET name = ?, born = ?, color = ?, aliases = ? WHERE id = ?').run(next.name, next.born, next.color, next.aliases, id);
     return this.getPerson(id);
   }
 
@@ -333,6 +336,15 @@ function safeJson(s) {
   } catch {
     return null;
   }
+}
+
+/** "nonna, Grandma ,mamie" -> "nonna, Grandma, mamie" (at most 8 names, 120 characters), or null. */
+export function cleanAliases(v) {
+  const list = (Array.isArray(v) ? v : String(v ?? '').split(','))
+    .map((x) => String(x).trim().slice(0, 30))
+    .filter(Boolean)
+    .slice(0, 8);
+  return list.length ? list.join(', ').slice(0, 120) : null;
 }
 
 function rowToDoc(d) {

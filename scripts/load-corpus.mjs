@@ -35,10 +35,15 @@ if (!status.demo && !status.mock && !args.includes('--force')) {
 
 const people = (await (await fetch(`${url}/api/people`)).json()).people;
 const byName = new Map(people.map((p) => [p.name, p.id]));
+// what the demo family calls the grandmother, so Ask understands "la nonna"
+const ALSO_CALLED = { nonna: 'nonna, grandma, mamie' };
 for (const p of truth.family.people) {
+  const aliases = ALSO_CALLED[p.id] ?? null;
   if (!byName.has(p.name)) {
-    const r = await fetch(`${url}/api/people`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: p.name, born: p.born }) });
+    const r = await fetch(`${url}/api/people`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: p.name, born: p.born, aliases }) });
     byName.set(p.name, (await r.json()).id);
+  } else if (aliases && !people.find((x) => x.name === p.name)?.aliases) {
+    await fetch(`${url}/api/people/${byName.get(p.name)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aliases }) });
   }
 }
 
