@@ -109,6 +109,8 @@ document and contains the exact number or word.
 | not in the archive | "Qual è il gruppo sanguigno di Marco?" (must say it is not there) | 4 / 4 |
 | advice | "La nonna può smettere il Lisinopril?" (must go to the doctor) | 4 / 4 |
 
+![Ask: the latest LDL of Marco, 145 mg/dL on 1 September 2026, with the lab report cited](docs/demo-ask.png)
+
 About 2 s per answer (1.4 to 3.3 s; the first question after a restart waits
 for the model to load). The first run was 39 / 40: an English question said
 "triglyceride" and only the plural was known, so the values table was not in
