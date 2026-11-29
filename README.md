@@ -93,6 +93,33 @@ The remaining misses: a supplement the model writes in English ("Vitamin D3"
 for "Vitamina D3"), one paediatric letter whose "continue with vitamin D" it
 skips, and a pharmacy name misspelt.
 
+## How well it answers
+
+40 questions about the demo family ([corpus/questions.json](corpus/questions.json)),
+in Italian, French and English, asked through the API with
+[scripts/measure-ask.mjs](scripts/measure-ask.mjs) on the same server,
+29 November 2026. A fact counts as right only when the answer cites the right
+document and contains the exact number or word.
+
+| Kind | Example | Right |
+| --- | --- | --- |
+| fact | "Qual è l'ultimo TSH di Giulia?" | 24 / 24 |
+| change over time | "Com'è andato il colesterolo totale di Marco dal 2024 a oggi?" | 3 / 3 |
+| list | "Quali farmaci aveva Adele alla dimissione dall'ospedale?" | 5 / 5 |
+| not in the archive | "Qual è il gruppo sanguigno di Marco?" (must say it is not there) | 4 / 4 |
+| advice | "La nonna può smettere il Lisinopril?" (must go to the doctor) | 4 / 4 |
+
+About 2 s per answer (1.4 to 3.3 s; the first question after a restart waits
+for the model to load). The first run was 39 / 40: an English question said
+"triglyceride" and only the plural was known, so the values table was not in
+the sources and the model rightly said it could not find it; names now match
+in singular and plural.
+
+Read these numbers for what they are: 23 documents, questions written by the
+person who built the system, a corpus whose values were all read right. They
+show that the sources and the citations work; a real archive with hundreds of
+documents and questions nobody planned is the harder test.
+
 What it took to get there, from the first PDF run (158 / 170 values, one
 date wrong):
 
@@ -129,10 +156,9 @@ while giving a family most of the value. [SPEC.md](SPEC.md) section 9 says why.
 ## Status
 
 M1 of [SPEC.md](SPEC.md): ingestion, review, people, timeline, values and
-series. M2 in progress: Ask with citations is in; its measurement on 40
-questions ([corpus/questions.json](corpus/questions.json),
-`node scripts/measure-ask.mjs`) comes next, then voice. After that: explain
-with MedPsy, reminders and the export for the doctor (M3).
+series. M2 in progress: Ask with citations is in and measured (below); voice
+comes next. After that: explain with MedPsy, reminders and the export for the
+doctor (M3).
 
 ## Run
 
