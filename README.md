@@ -38,8 +38,15 @@ OpenAI-compatible API on the same machine:
 - **Repairing:** when the JSON is malformed, the same model fixes it in a
   second, text-only call.
 - **Searching:** EmbeddingGemma turns filed documents into vectors.
-- **Next:** questions answered from the documents with citations, and
-  MedPsy to explain a report in plain words.
+- **Asking:** a question in the family's own words ("what was Marco's latest
+  LDL?") is answered by the same Qwen3.5-4B from three kinds of source: the
+  reviewed values table for the tests the question names, the passages
+  closest to it (EmbeddingGemma), and a one-line index of the documents with
+  their medications, follow-ups and amounts. Every fact in the answer links
+  to its document. What is not in the archive is said to be missing, and
+  questions about what to do, take or stop get a fixed answer that sends
+  them to the doctor.
+- **Next:** MedPsy to explain a report in plain words.
 
 ## How well it reads
 
@@ -122,8 +129,10 @@ while giving a family most of the value. [SPEC.md](SPEC.md) section 9 says why.
 ## Status
 
 M1 of [SPEC.md](SPEC.md): ingestion, review, people, timeline, values and
-series. Next: Ask with citations (M2), explain with MedPsy, reminders and the
-export for the doctor (M3).
+series. M2 in progress: Ask with citations is in; its measurement on 40
+questions ([corpus/questions.json](corpus/questions.json),
+`node scripts/measure-ask.mjs`) comes next, then voice. After that: explain
+with MedPsy, reminders and the export for the doctor (M3).
 
 ## Run
 

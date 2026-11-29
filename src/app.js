@@ -10,6 +10,7 @@ import { ACCEPTED } from './ingest/pages.js';
 import { toMeasurement } from './analytes.js';
 import { listModels } from './llm/client.js';
 import { LANGS } from './config.js';
+import { ask } from './ask.js';
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PUBLIC_DIR = join(ROOT, 'public');
@@ -237,6 +238,19 @@ export function createHandler({ config, store, ingestor, deps, search }) {
         }
         if (!mm[2] && m === 'DELETE') return sendJson(res, 200, { ok: store.removePerson(id) });
         return send(res, 405, 'method not allowed', { 'Content-Type': 'text/plain' });
+      }
+
+      // Ask (M2): a question answered from the archive, with the documents cited
+      if (p === '/api/ask') {
+        if (m !== 'POST') return send(res, 405, 'method not allowed', { Allow: 'POST', 'Content-Type': 'text/plain' });
+        const b = await jsonBody(req, res, 16 * 1024);
+        if (!b) return;
+        const personId = str(b.personId, 36);
+        if (personId && !store.getPerson(personId)) return sendJson(res, 400, { error: 'unknown person' });
+        const r = await ask({ store, search, config, deps, question: b.question, personId, lang: str(b.lang, 5) });
+        if (!r.ok) return sendJson(res, r.status, { error: r.error });
+        const { ok, ...body } = r;
+        return sendJson(res, 200, body);
       }
 
       // Documents

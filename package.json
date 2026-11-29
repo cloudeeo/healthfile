@@ -13,6 +13,7 @@
     "dev": "MOCK=1 node --watch src/server.js",
     "test": "node --test \"test/*.test.js\"",
     "corpus": "python3 scripts/make_corpus.py",
-    "measure": "node scripts/measure-extraction.mjs"
+    "measure": "node scripts/measure-extraction.mjs",
+    "measure:ask": "node scripts/measure-ask.mjs"
   }
 }

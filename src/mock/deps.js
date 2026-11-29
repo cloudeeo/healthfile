@@ -104,7 +104,9 @@ export function mockDeps({ readerMs = 1200, noise = 0.1, truthFile } = {}) {
           content = JSON.stringify(t ? fakePage(t, n, noise) : UNKNOWN_PAGE);
         } else {
           const text = typeof last?.content === 'string' ? last.content : last?.content?.map((p) => p.text ?? '').join('\n') ?? '';
-          content = text.startsWith('The following text was meant to be one JSON object') ? '{}' : 'Risposta di prova del modello: ' + text.slice(0, 80);
+          const sys = body.messages.find((m) => m.role === 'system')?.content ?? '';
+          if (typeof sys === 'string' && sys.includes('using only the SOURCES below')) content = JSON.stringify(mockAnswer(text));
+          else content = text.startsWith('The following text was meant to be one JSON object') ? '{}' : 'Risposta di prova del modello: ' + text.slice(0, 80);
         }
         return Response.json({ id: 'chatcmpl-mock', object: 'chat.completion', model: body.model, choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 300 } });
       }
@@ -112,6 +114,15 @@ export function mockDeps({ readerMs = 1200, noise = 0.1, truthFile } = {}) {
     },
   };
   return deps;
+}
+
+// Ask in mock mode: the first value line, or the first document, cited as the model would
+function mockAnswer(prompt) {
+  const v = /VALUES[^\n]*\n(.+?\[D\d+\])/.exec(prompt);
+  if (v) return { answer: `Dai documenti: ${v[1].replace(/^.*? · /, '')}`, found: true, advice: false };
+  const d = /\n(\[D\d+\]) ([^\n]+)/.exec(prompt);
+  if (d) return { answer: `Il documento più vicino alla domanda è ${d[2].split(' · ').slice(0, 4).join(', ')} ${d[1]}.`, found: true, advice: false };
+  return { answer: 'Nei documenti non trovo questa informazione.', found: false, advice: false };
 }
 
 function hashVector(text, dim = 64) {

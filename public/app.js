@@ -2,6 +2,7 @@
 //   #/                 people and the family's documents
 //   #/add              upload (camera or file)
 //   #/review           documents waiting for review
+//   #/ask              questions answered from the documents, with sources
 //   #/doc/<id>         one document: review and edit, or read
 //   #/person/<id>      one person's timeline and values
 //   #/person/<id>/series/<analyte>  one value over time
@@ -11,7 +12,7 @@ import { t, setLang, getLang, detectLang, storedLang, onLangChange, fmtDate, fmt
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
-const state = { status: null, people: [], docs: [], timer: null };
+const state = { status: null, people: [], docs: [], timer: null, ask: null };
 const KIND_COLORS = { lab_report: '#2a78d6', letter: '#1baf7a', prescription: '#eb6834', vaccination: '#8c6ad6', imaging_report: '#1aa3b3', discharge: '#d9480f', invoice: '#8c98a3', insurance: '#c29b1a', other: '#8c98a3' };
 
 function el(tag, attrs = {}, ...children) {
@@ -151,13 +152,14 @@ function route() {
   if (h === '/') return { name: 'home' };
   if (h === '/add') return { name: 'add' };
   if (h === '/review') return { name: 'review' };
+  if (h === '/ask') return { name: 'ask' };
   if ((m = /^\/doc\/([0-9a-f-]{36})$/.exec(h))) return { name: 'doc', id: m[1] };
   if ((m = /^\/person\/([0-9a-f-]{36})\/series\/([a-z0-9_]+)$/.exec(h))) return { name: 'series', id: m[1], analyte: m[2] };
   if ((m = /^\/person\/([0-9a-f-]{36})$/.exec(h))) return { name: 'person', id: m[1] };
   return { name: 'home' };
 }
 
-const PAGES = { home: renderHome, add: renderAdd, review: renderReview, doc: renderDoc, person: renderPerson, series: renderSeries };
+const PAGES = { home: renderHome, add: renderAdd, review: renderReview, ask: renderAsk, doc: renderDoc, person: renderPerson, series: renderSeries };
 let renderSeq = 0;
 async function render() {
   const r = route();
@@ -496,6 +498,73 @@ function docEditor(d) {
   const right = el('div', { class: 'card' }, head, reviewing ? el('p', { class: 'hint', text: t('review.intro') }) : null, info, meta, values, ...extras.filter(Boolean),
     el('details', {}, el('summary', { text: t('review.text') }), el('pre', { class: 'text-block', text: d.text || '' })), actions);
   return el('div', { class: 'doc' }, pages, right);
+}
+
+// Ask -------------------------------------------------------------------------
+
+/** The answer with its [1] [2] turned into links to the documents. */
+function answerText(text, citations) {
+  const parts = String(text).split(/\[(\d+)\]/);
+  return el('p', { class: 'answer-text' }, parts.map((part, i) => {
+    if (i % 2 === 0) return part;
+    const c = citations.find((x) => x.n === Number(part));
+    return c ? el('a', { class: 'cite', href: `#/doc/${c.id}`, title: [c.title, c.date && fmtDate(c.date)].filter(Boolean).join(' · '), text: part }) : '';
+  }));
+}
+
+function answerCard(a) {
+  if (a.pending) return el('section', { class: 'card answer pending' }, el('p', { class: 'q', text: a.question }), el('p', { class: 'hint', text: t('ask.thinking') }));
+  if (a.error) return el('section', { class: 'card answer' }, el('p', { class: 'q', text: a.question }), el('p', { class: 'error', text: t('ask.error', { error: a.error }) }));
+  const r = a.result;
+  return el('section', { class: `card answer${r.advice ? ' advice' : ''}${r.found ? '' : ' notfound'}` },
+    el('p', { class: 'q', text: a.question }),
+    r.advice ? el('p', { class: 'tag', text: t('ask.advice') }) : null,
+    r.found && r.answer ? answerText(r.answer, r.citations) : el('p', { class: 'empty', text: r.answer || t('ask.notFound') }),
+    r.citations.length ? [el('h3', { text: t('ask.sources') }), el('ol', { class: 'list sources' }, r.citations.map((c) => {
+      const p = personOf(c.personId);
+      return el('li', {}, el('a', { class: 'item', href: `#/doc/${c.id}` },
+        el('span', { class: 'num', text: c.n }),
+        el('span', { class: 't' }, c.title || kindName(c.kind), ' ', el('span', { class: 'kind-tag', text: kindName(c.kind) })),
+        el('span', { class: 'r' }, c.date ? fmtDate(c.date) : t('timeline.undated')),
+        el('span', { class: 'd', text: [p?.name, c.issuer].filter(Boolean).join(' · ') })));
+    }))] : null,
+    el('p', { class: 'meta', text: t('ask.time', { s: (r.ms / 1000).toFixed(1) }) }));
+}
+
+function renderAsk() {
+  const person = el('select', { 'aria-label': t('ask.person') }, el('option', { value: '', text: t('ask.everyone') }), state.people.map((p) => el('option', { value: p.id, text: p.name })));
+  if (state.ask?.personId) person.value = state.ask.personId;
+  const input = el('textarea', { rows: 2, maxlength: 400, placeholder: t('ask.placeholder'), 'aria-label': t('ask.title') });
+  const out = el('div', { class: 'answers' }, state.ask ? answerCard(state.ask) : null);
+  const send = el('button', { type: 'submit', class: 'btn', text: t('ask.send') });
+  const go = async (question) => {
+    question = question.trim();
+    if (!question) return;
+    input.value = question;
+    const a = { question, personId: person.value || null, pending: true };
+    state.ask = a;
+    send.disabled = true;
+    out.replaceChildren(answerCard(a));
+    try {
+      a.result = await api('ask', { method: 'POST', body: { question, personId: a.personId, lang: getLang() } });
+    } catch (e) {
+      a.error = e.message;
+    }
+    a.pending = false;
+    send.disabled = false;
+    if (state.ask === a) out.replaceChildren(answerCard(a));
+  };
+  const form = el('form', { class: 'ask', onsubmit: (e) => (e.preventDefault(), go(input.value)) },
+    input,
+    el('div', { class: 'row' }, el('label', { class: 'field' }, el('span', { text: t('ask.person') }), person), send));
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      go(input.value);
+    }
+  });
+  const examples = el('p', { class: 'examples' }, el('span', { text: t('ask.examples') }), ['ask.ex1', 'ask.ex2', 'ask.ex3'].map((k) => el('button', { type: 'button', class: 'chip', text: t(k), onclick: () => go(t(k)) })));
+  return [el('section', { class: 'card' }, el('h2', {}, t('ask.title')), form, examples, el('p', { class: 'hint', text: t('ask.note') })), out];
 }
 
 // Person ----------------------------------------------------------------------

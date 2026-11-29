@@ -78,6 +78,9 @@ for (const [id, label, aliases] of TABLE) {
   for (const a of aliases) BY_ALIAS.set(normalise(a), id);
 }
 
+/** Every known name, normalised, with its analyte: [alias, id] pairs. */
+export const aliasesOf = () => BY_ALIAS.entries();
+
 export const ANALYTES = TABLE.map(([id, label]) => ({ id, label }));
 export const analyteLabel = (id) => LABELS.get(id) ?? id;
 
