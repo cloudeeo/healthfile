@@ -10,7 +10,7 @@ import { Store } from '../src/store.js';
 import { Search } from '../src/search.js';
 import { mockDeps } from '../src/mock/deps.js';
 import { toMeasurement } from '../src/analytes.js';
-import { ask, buildSources, isAdvice, peopleIn, analytesIn, citedNumbers, ADVICE_ANSWER } from '../src/ask.js';
+import { ask, buildSources, isAdvice, peopleIn, analytesIn, citedNumbers, questionLang, ADVICE_ANSWER } from '../src/ask.js';
 import { startServer } from '../src/server.js';
 
 const config = { lang: 'it', qvac: { baseUrl: 'http://mock/v1', keyFile: null, writer: 'qwen35-4b', embedder: 'embgemma' } };
@@ -40,6 +40,13 @@ async function family() {
 test('advice questions are recognised, record questions are not', () => {
   for (const q of ['Marco dovrebbe aumentare l’atorvastatina?', 'Posso dare a Tommaso più vitamina D?', 'La nonna può smettere il Lisinopril?', 'Is Giulia’s TSH dangerous?', 'What should she do?', 'Que doit faire Giulia ?', 'Il colesterolo di Marco è grave?']) assert.equal(isAdvice(q), true, q);
   for (const q of ['Quando deve fare il prossimo controllo cardiologico Marco?', 'Che dose di atorvastatina prende Marco?', 'Giulia ha la vitamina D bassa?', 'Che controlli doveva fare Adele dopo la dimissione?', 'What was Marco’s LDL in 2024?']) assert.equal(isAdvice(q), false, q);
+});
+
+test('the language of a question', () => {
+  assert.equal(questionLang('La nonna può smettere il Lisinopril?'), 'it');
+  assert.equal(questionLang('Can grandma stop the Lisinopril?'), 'en');
+  assert.equal(questionLang('Quel est le dernier TSH de Giulia ?'), 'fr');
+  assert.equal(questionLang('TSH?'), null);
 });
 
 test('people and tests named in a question', () => {
@@ -77,9 +84,18 @@ test('ask: answer with citations renumbered from 1, advice gets the fixed answer
   assert.match(r.answer, /\[1\]/);
   assert.equal(r.citations[0].id, f.docs.ldl26.id);
   assert.equal(r.citations[0].n, 1);
+  // advice: the fixed answer in the question's language, citing only the documents about what it names
   const adv = await ask({ store: f.store, search: f.search, config, deps: f.deps, question: 'Marco dovrebbe aumentare l’atorvastatina?', lang: 'en' });
   assert.equal(adv.advice, true);
-  assert.equal(adv.answer, ADVICE_ANSWER.en);
+  assert.equal(adv.answer, ADVICE_ANSWER.it);
+  assert.deepEqual(adv.citations.map((c) => c.id), [f.docs.rx.id]);
+  // a medicine nobody in scope takes: no documents rather than unrelated ones
+  const other = await ask({ store: f.store, search: f.search, config, deps: f.deps, question: 'Can grandma stop the Lisinopril?', personId: f.marco.id, lang: 'it' });
+  assert.equal(other.answer, ADVICE_ANSWER.en);
+  assert.deepEqual(other.citations, []);
+  // a name in the question wins over the person chosen in the page
+  const named = await ask({ store: f.store, search: f.search, config, deps: f.deps, question: 'Qual è l’ultimo TSH di Giulia?', personId: f.marco.id });
+  assert.equal(named.citations[0].id, f.docs.tsh.id);
   const none = await ask({ store: f.store, search: f.search, config, deps: f.deps, question: '   ' });
   assert.equal(none.ok, false);
   assert.equal(none.status, 400);

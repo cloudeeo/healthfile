@@ -28,7 +28,9 @@ const ADVICE_RE = new RegExp(
     '(?:^|\\s)(?:e|è)\\s+(grave|pericolos[oa])\\b',
     '\\bpericolos[oaie]\\b',
     '\\bshould\\b',
-    '\\b(can|may)\\s+(i|he|she|we|they)\\s+(give|take|stop|increase|reduce|double|skip)\\b',
+    '\\b(can|may|could)\\b[^?.]{0,40}\\b(give|take|stop|quit|increase|reduce|lower|double|skip)\\b',
+    '\\b(posso|può|puo|possiamo|possono|devo|deve|dobbiamo)\\b[^?.]{0,30}\\b(smettere|sospendere|aumentare|diminuire|ridurre|interrompere|raddoppiare|dare|darle|dargli|prendere)\\b',
+    '\\b(peut|peux|puis|peuvent|dois|doit)\\b[^?.]{0,30}\\b(arr[eê]ter|augmenter|diminuer|r[ée]duire|donner|prendre)\\b',
     '\\bwhat\\s+(do|does|should)\\s+(i|he|she|we|they)\\s+do\\b',
     '\\b(dangerous|serious)\\b',
     '\\bdevr(ait|ais|ions|aient)\\b',
@@ -134,9 +136,11 @@ export async function buildSources({ store, search, question, personIds = [] }) 
   }
   rows.sort((x, y) => String(y.date).localeCompare(String(x.date)));
   const valueLines = [];
+  const fromValues = new Set();
   for (const m of rows.slice(0, MAX_VALUE_ROWS)) {
     const e = add(store.getDocument(m.documentId));
     if (!e) continue;
+    fromValues.add(e.doc.id);
     valueLines.push(`${nameOf(m.personId)} · ${m.date ?? 'undated'} · ${analyteLabel(m.analyte)} (printed "${one(m.name, 60)}"): ${m.value}${m.unit ? ` ${m.unit}` : ''}${m.reference ? ` (reference ${m.reference})` : ''}${m.flag ? ` flag ${m.flag}` : ''} [D${e.n}]`);
   }
 
@@ -173,7 +177,29 @@ export async function buildSources({ store, search, question, personIds = [] }) 
     for (const p of e.passages) lines.push(`  text: ${p}`);
   }
   const text = [valueLines.length ? `VALUES (from the reviewed tables):\n${valueLines.join('\n')}` : null, `DOCUMENTS:\n${lines.join('\n')}`].filter(Boolean).join('\n\n');
-  return { docs: order.map((e) => e.doc), text };
+  return { docs: order.map((e) => e.doc), text, fromValues };
+}
+
+const LANG_MARKERS = {
+  it: /\b(il|lo|la|di|che|per|non|qual|quale|quanto|quando|come|cosa|ultimo|ultima|della|nel|nella|può|puo|posso|dovrebbe|nonna|farmaci)\b/g,
+  fr: /\b(le|les|des|une|est|pour|quel|quelle|quand|comment|dernier|derni[eè]re|du|au|peut|doit|grand-m[eè]re|m[ée]dicaments)\b/g,
+  en: /\b(the|what|which|when|how|is|was|latest|last|can|should|of|grandma|medicines)\b/g,
+};
+
+/** The language a question is written in, when its words say so clearly; else null. */
+export function questionLang(question) {
+  const q = String(question ?? '').toLowerCase();
+  const scores = Object.entries(LANG_MARKERS).map(([l, re]) => [l, (q.match(re) || []).length]).sort((a, b) => b[1] - a[1]);
+  return scores[0][1] > 0 && scores[0][1] > scores[1][1] ? scores[0][0] : null;
+}
+
+/** Documents an advice question is about: a medicine it names, or a test it names. */
+function adviceDocs(store, question, docs, fromValues) {
+  const words = new Set(normalise(question).split(' ').filter((w) => w.length >= 4));
+  return docs.filter((d) => {
+    if (fromValues.has(d.id)) return true;
+    return store.listItems(d.id, 'medication').some((m) => normalise(m.name).split(' ').some((w) => words.has(w)));
+  });
 }
 
 /** [D3], [D3, D5], [D3][D5] → the document numbers cited, in order, once each. */
@@ -212,8 +238,11 @@ export async function ask({ store, search, config, deps, question, personId = nu
   const t0 = deps.now();
   const uiLang = ['it', 'fr', 'en'].includes(lang) ? lang : config.lang;
   const people = store.listPeople();
-  const personIds = personId ? [personId] : peopleIn(q, people).map((p) => p.id);
-  const { docs, text } = await buildSources({ store, search, question: q, personIds });
+  // a name in the question wins over the person chosen in the page
+  const named = peopleIn(q, people).map((p) => p.id);
+  const personIds = named.length ? named : personId ? [personId] : [];
+  const outLang = questionLang(q) ?? uiLang;
+  const { docs, text, fromValues } = await buildSources({ store, search, question: q, personIds });
   const cite = (ns) =>
     ns
       .map((n) => docs[n - 1])
@@ -221,7 +250,11 @@ export async function ask({ store, search, config, deps, question, personId = nu
       .map((d, i) => ({ n: i + 1, id: d.id, title: d.title, kind: d.kind, date: d.date, personId: d.personId, issuer: d.issuer }));
 
   // advice: a fixed answer, with the documents the question is about so they can be brought along
-  if (isAdvice(q)) return { ok: true, answer: ADVICE_ANSWER[uiLang], found: true, advice: true, citations: cite(docs.slice(0, 3).map((_, i) => i + 1)), ms: deps.now() - t0 };
+  // advice: the fixed answer, with only the documents the question is about (the medicine or the test it names), to bring along
+  if (isAdvice(q)) {
+    const about = adviceDocs(store, q, docs, fromValues).slice(0, 4);
+    return { ok: true, answer: ADVICE_ANSWER[outLang], found: true, advice: true, citations: cite(about.map((d) => docs.indexOf(d) + 1)), ms: deps.now() - t0 };
+  }
   if (!docs.length) return { ok: true, answer: null, found: false, advice: false, citations: [], ms: deps.now() - t0 };
 
   const today = new Date(deps.now()).toISOString().slice(0, 10);
@@ -241,7 +274,7 @@ export async function ask({ store, search, config, deps, question, personId = nu
   if (!r.ok) return { ok: false, status: 502, error: r.error };
   const a = parseAnswer(r.content);
   if (!a) return { ok: false, status: 502, error: 'the model gave no answer' };
-  if (a.advice) return { ok: true, answer: ADVICE_ANSWER[uiLang], found: true, advice: true, citations: cite(citedNumbers(a.answer)), ms: deps.now() - t0 };
+  if (a.advice) return { ok: true, answer: ADVICE_ANSWER[outLang], found: true, advice: true, citations: cite(adviceDocs(store, q, docs, fromValues).slice(0, 4).map((d) => docs.indexOf(d) + 1)), ms: deps.now() - t0 };
   // renumber the cited documents 1..n in the order they appear, and drop numbers that point nowhere
   const ns = citedNumbers(a.answer).filter((n) => docs[n - 1]);
   const map = new Map(ns.map((n, i) => [n, i + 1]));
