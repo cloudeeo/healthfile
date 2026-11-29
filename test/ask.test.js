@@ -51,6 +51,9 @@ test('people and tests named in a question', () => {
   assert.deepEqual(analytesIn('colesterolo e trigliceridi').sort(), ['cholesterol_total', 'triglycerides']);
   assert.deepEqual(analytesIn('le taux d’hémoglobine'), ['hemoglobin']);
   assert.deepEqual(analytesIn('il gruppo sanguigno'), []);
+  // singular or plural, as people write it
+  assert.deepEqual(analytesIn("What was Marco's triglyceride level?"), ['triglycerides']);
+  assert.deepEqual(analytesIn('la ferritine de Giulia'), ['ferritin']);
   assert.deepEqual(citedNumbers('145 [D2], 147 [D3, D5] [D2][D7]'), [2, 3, 5, 7]);
 });
 

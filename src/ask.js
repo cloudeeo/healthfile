@@ -84,15 +84,17 @@ export function peopleIn(question, people) {
 }
 
 /** Analytes a question names ("LDL", "vitamina D", "ferritine"). */
+// singular and plural meet: "triglyceride" and "triglycerides", "ferritine" and "ferritin"
+const stem = (w) => (w.length > 4 ? w.replace(/s$/, '').replace(/[ei]$/, '') : w);
+
 export function analytesIn(question) {
-  const q = ` ${normalise(question)} `;
+  const words = normalise(question).split(' ').filter(Boolean).map(stem);
   const spans = [];
   for (const [alias, id] of aliasesOf()) {
     if (alias.length < 3 && !/^[a-z]+\d/.test(alias)) continue;
-    let i = q.indexOf(` ${alias} `);
-    while (i >= 0) {
-      spans.push({ id, start: i + 1, end: i + 1 + alias.length });
-      i = q.indexOf(` ${alias} `, i + 1);
+    const a = alias.split(' ').map(stem);
+    for (let i = 0; i + a.length <= words.length; i++) {
+      if (a.every((w, k) => words[i + k] === w)) spans.push({ id, start: i, end: i + a.length });
     }
   }
   // "colesterolo LDL" names LDL, not the total; "emoglobina glicata" names HbA1c, not haemoglobin
