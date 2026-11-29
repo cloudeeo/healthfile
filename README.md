@@ -116,6 +116,8 @@ document and contains the exact number or word.
 
 ![Ask: the latest LDL of Marco, 145 mg/dL on 1 September 2026, with the lab report cited](docs/demo-ask.png)
 
+![Ask: "Can grandma stop with Lisinopril?" goes to the doctor, with the prescription and the discharge letter that mention it](docs/demo-ask-doctor.png)
+
 About 2 s per answer (1.4 to 3.3 s; the first question after a restart waits
 for the model to load). The first run was 39 / 40: an English question said
 "triglyceride" and only the plural was known, so the values table was not in
