@@ -86,6 +86,56 @@ CREATE TABLE IF NOT EXISTS chunks (
   vector BLOB
 );
 CREATE INDEX IF NOT EXISTS chunks_document ON chunks(document_id);
+-- the record of decisions about each document: appended, never changed; gone with the document
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  at TEXT NOT NULL,
+  step TEXT NOT NULL,
+  page INTEGER,
+  field TEXT,
+  actor TEXT NOT NULL,
+  who TEXT NOT NULL,
+  model_file TEXT,
+  model_loaded TEXT,
+  prompt TEXT,
+  input TEXT,
+  before TEXT,
+  after TEXT,
+  detail TEXT,
+  ms INTEGER,
+  app_version TEXT
+);
+CREATE INDEX IF NOT EXISTS decisions_document ON decisions(document_id, id);
+-- questions asked, who answered them and from which documents
+CREATE TABLE IF NOT EXISTS asks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  question TEXT NOT NULL,
+  lang TEXT,
+  person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+  voice_model TEXT,
+  actor TEXT NOT NULL,
+  who TEXT NOT NULL,
+  model_file TEXT,
+  model_loaded TEXT,
+  prompt TEXT,
+  answer TEXT,
+  found INTEGER NOT NULL DEFAULT 0,
+  advice INTEGER NOT NULL DEFAULT 0,
+  sources TEXT,
+  citations TEXT,
+  ms INTEGER,
+  app_version TEXT
+);
+-- which documents each answer used (sources) and cited; rows go with the document, the question stays
+CREATE TABLE IF NOT EXISTS ask_documents (
+  ask_id INTEGER NOT NULL REFERENCES asks(id) ON DELETE CASCADE,
+  document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  cited INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (ask_id, document_id)
+);
+CREATE INDEX IF NOT EXISTS ask_documents_document ON ask_documents(document_id);
 `;
 
 const nowIso = () => new Date().toISOString();
@@ -147,6 +197,11 @@ export class Store {
   findBySha256(sha256) {
     const d = this.db.prepare('SELECT id FROM documents WHERE sha256 = ? LIMIT 1').get(sha256);
     return d ? this.getDocument(d.id) : null;
+  }
+
+  /** The original file's SHA-256 (not part of the document as the API sends it). */
+  documentSha256(id) {
+    return this.db.prepare('SELECT sha256 FROM documents WHERE id = ?').get(id)?.sha256 ?? null;
   }
 
   createDocument({ originalName, originalType, originalBytes, personId = null, sha256 = null }) {
@@ -318,6 +373,64 @@ export class Store {
       : 'SELECT c.id, c.document_id AS documentId, c.page, c.n, c.text, c.vector FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.state = ?';
     const rows = personId ? this.db.prepare(sql).all(personId, 'filed') : this.db.prepare(sql).all('filed');
     return rows.map((r) => ({ ...r, vector: r.vector ? new Float32Array(r.vector.buffer, r.vector.byteOffset, r.vector.byteLength / 4) : null }));
+  }
+
+  // Decisions and questions --------------------------------------------------
+
+  /**
+   * One decision about a document.
+   * @param {{ documentId: string, step: string, actor: 'model'|'rule'|'person'|'app', who: string, page?, field?, modelFile?, modelLoaded?, prompt?, input?, before?, after?, detail?, ms?, appVersion? }} d
+   */
+  addDecision(d) {
+    const j = (v) => (v === undefined || v === null ? null : JSON.stringify(v));
+    const r = this.db
+      .prepare('INSERT INTO decisions (document_id, at, step, page, field, actor, who, model_file, model_loaded, prompt, input, before, after, detail, ms, app_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(d.documentId, d.at ?? nowIso(), d.step, d.page ?? null, d.field ?? null, d.actor, d.who ?? d.model ?? '?', d.modelFile ?? null, d.modelLoaded ?? null, d.prompt ?? null, d.input ?? null, j(d.before), j(d.after), j(d.detail), d.ms ?? null, d.appVersion ?? null);
+    return Number(r.lastInsertRowid);
+  }
+
+  listDecisions(documentId) {
+    return this.db
+      .prepare('SELECT id, at, step, page, field, actor, who, model_file AS modelFile, model_loaded AS modelLoaded, prompt, input, before, after, detail, ms, app_version AS appVersion FROM decisions WHERE document_id = ? ORDER BY id')
+      .all(documentId)
+      .map((r) => ({ ...r, before: r.before == null ? null : safeJson(r.before), after: r.after == null ? null : safeJson(r.after), detail: r.detail == null ? null : safeJson(r.detail) }));
+  }
+
+  /**
+   * One question and its answer.
+   * @param {{ question, lang?, personId?, voiceModel?, actor, who, modelFile?, modelLoaded?, prompt?, answer?, found?, advice?, sources?: {id: string}[], citations?: {id: string}[], ms?, appVersion? }} a
+   */
+  addAsk(a) {
+    const sources = a.sources ?? [];
+    const cited = new Set((a.citations ?? []).map((c) => c.id));
+    this.db.exec('BEGIN');
+    try {
+      const r = this.db
+        .prepare('INSERT INTO asks (at, question, lang, person_id, voice_model, actor, who, model_file, model_loaded, prompt, answer, found, advice, sources, citations, ms, app_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(a.at ?? nowIso(), a.question, a.lang ?? null, a.personId ?? null, a.voiceModel ?? null, a.actor, a.who, a.modelFile ?? null, a.modelLoaded ?? null, a.prompt ?? null, a.answer ?? null, a.found ? 1 : 0, a.advice ? 1 : 0, JSON.stringify(sources), JSON.stringify(a.citations ?? []), a.ms ?? null, a.appVersion ?? null);
+      const id = Number(r.lastInsertRowid);
+      const ins = this.db.prepare('INSERT OR IGNORE INTO ask_documents (ask_id, document_id, cited) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM documents WHERE id = ?)');
+      for (const docId of new Set([...sources.map((s) => s.id), ...cited])) ins.run(id, docId, cited.has(docId) ? 1 : 0, docId);
+      this.db.exec('COMMIT');
+      return id;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  /** Questions, newest first; with documentId, only those that used that document. */
+  listAsks({ documentId = null, limit = 100 } = {}) {
+    const cols = 'a.id, a.at, a.question, a.lang, a.person_id AS personId, a.voice_model AS voiceModel, a.actor, a.who, a.model_file AS modelFile, a.model_loaded AS modelLoaded, a.prompt, a.answer, a.found, a.advice, a.sources, a.citations, a.ms, a.app_version AS appVersion';
+    const rows = documentId
+      ? this.db.prepare(`SELECT ${cols}, ad.cited FROM asks a JOIN ask_documents ad ON ad.ask_id = a.id WHERE ad.document_id = ? ORDER BY a.id DESC LIMIT ?`).all(documentId, limit)
+      : this.db.prepare(`SELECT ${cols} FROM asks a ORDER BY a.id DESC LIMIT ?`).all(limit);
+    return rows.map((r) => ({ ...r, found: !!r.found, advice: !!r.advice, ...(r.cited === undefined ? {} : { cited: !!r.cited }), sources: safeJson(r.sources) ?? [], citations: safeJson(r.citations) ?? [] }));
+  }
+
+  /** Forget questions: one, or all of them. */
+  removeAsks(id = null) {
+    return id == null ? this.db.prepare('DELETE FROM asks').run().changes : this.db.prepare('DELETE FROM asks WHERE id = ?').run(id).changes;
   }
 
   counts() {

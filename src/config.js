@@ -40,6 +40,8 @@ export function loadConfig(env = process.env) {
       /** The medical model for "explain" (M3); null hides the feature. */
       explainer: env.EXPLAIN_MODEL === '' ? null : env.EXPLAIN_MODEL || 'medpsy',
       embedder: env.EMBED_MODEL || 'embgemma',
+      /** qvac serve's config file, read only for the file name behind each model name (the trace); '' turns it off. */
+      serveConfig: env.QVAC_CONFIG === '' || (mock && !env.QVAC_CONFIG) ? null : expandHome(env.QVAC_CONFIG || '~/qvac-lab/qvac.config.json'),
       /** One speech-recognition model for every language (e.g. transcribepsy); unset: TranscribePsy when served, else whisper-<lang>. */
       sttModel: env.STT_MODEL || null,
       stt: { it: 'whisper-it', fr: 'whisper-fr', en: 'whisper-en' },

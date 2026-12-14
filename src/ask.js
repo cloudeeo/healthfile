@@ -10,6 +10,7 @@
 // that sends them to the doctor (SPEC section 9), whatever the model says.
 
 import { complete } from './llm/client.js';
+import { fingerprint } from './trace.js';
 import { normalise, analyteLabel, aliasesOf } from './analytes.js';
 
 export const MAX_QUESTION = 400;
@@ -62,6 +63,7 @@ Rules:
 - Do not interpret, diagnose or advise. If the question asks what to do, take, stop, change, or whether something is serious, set "advice" to true and only say it is a question for the doctor.
 
 Reply with one JSON object and nothing else: { "answer": string, "found": boolean, "advice": boolean }`;
+export const ASK_PROMPT_ID = fingerprint(ASK_PROMPT);
 
 const KIND_WORDS = [
   ['invoice', /\b(fattur\w*|factur\w*|invoice\w*|cost\w*|pagat\w*|prezz\w*|co[uû]t\w*|price|paid)\b/i],
@@ -123,9 +125,9 @@ export async function buildSources({ store, search, question, personIds = [] }) 
   const inScope = (d) => d.state === 'filed' && (!personIds.length || personIds.includes(d.personId));
   const order = [];
   const seen = new Map();
-  const add = (d) => {
+  const add = (d, via) => {
     if (!d || !inScope(d) || seen.has(d.id)) return seen.get(d?.id);
-    const entry = { n: order.length + 1, doc: d, passages: [] };
+    const entry = { n: order.length + 1, doc: d, passages: [], via };
     seen.set(d.id, entry);
     order.push(entry);
     return entry;
@@ -141,7 +143,7 @@ export async function buildSources({ store, search, question, personIds = [] }) 
   const valueLines = [];
   const fromValues = new Set();
   for (const m of rows.slice(0, MAX_VALUE_ROWS)) {
-    const e = add(store.getDocument(m.documentId));
+    const e = add(store.getDocument(m.documentId), 'values');
     if (!e) continue;
     fromValues.add(e.doc.id);
     valueLines.push(`${nameOf(m.personId)} · ${m.date ?? 'undated'} · ${analyteLabel(m.analyte)} (printed "${one(m.name, 60)}"): ${m.value}${m.unit ? ` ${m.unit}` : ''}${m.reference ? ` (reference ${m.reference})` : ''}${m.flag ? ` flag ${m.flag}` : ''} [D${e.n}]`);
@@ -153,7 +155,7 @@ export async function buildSources({ store, search, question, personIds = [] }) 
     let used = 0;
     for (const h of r.hits) {
       if (used >= PASSAGES) break;
-      const e = add(store.getDocument(h.documentId));
+      const e = add(store.getDocument(h.documentId), 'passage');
       if (!e) continue;
       e.passages.push(one(h.text, PASSAGE_CHARS));
       used++;
@@ -163,8 +165,8 @@ export async function buildSources({ store, search, question, personIds = [] }) 
   // 3. documents of the kinds the question names, then the index of the rest
   const kinds = kindsIn(question);
   const all = store.listDocuments({ state: 'filed', limit: 500 }).filter(inScope);
-  for (const d of all.filter((x) => kinds.includes(x.kind))) add(d);
-  for (const d of all.slice(0, MAX_INDEX)) add(d);
+  for (const d of all.filter((x) => kinds.includes(x.kind))) add(d, 'kind');
+  for (const d of all.slice(0, MAX_INDEX)) add(d, 'index');
 
   const lines = [];
   for (const e of order) {
@@ -180,7 +182,8 @@ export async function buildSources({ store, search, question, personIds = [] }) 
     for (const p of e.passages) lines.push(`  text: ${p}`);
   }
   const text = [valueLines.length ? `VALUES (from the reviewed tables):\n${valueLines.join('\n')}` : null, `DOCUMENTS:\n${lines.join('\n')}`].filter(Boolean).join('\n\n');
-  return { docs: order.map((e) => e.doc), text, fromValues };
+  // how each source got in front of the model, for the trace: the values table, a passage, the kind named, the index
+  return { docs: order.map((e) => e.doc), text, fromValues, via: order.map((e) => e.via) };
 }
 
 const LANG_MARKERS = {
@@ -245,7 +248,10 @@ export async function ask({ store, search, config, deps, question, personId = nu
   const named = peopleIn(q, people).map((p) => p.id);
   const personIds = named.length ? named : personId ? [personId] : [];
   const outLang = questionLang(q) ?? uiLang;
-  const { docs, text, fromValues } = await buildSources({ store, search, question: q, personIds });
+  const { docs, text, fromValues, via } = await buildSources({ store, search, question: q, personIds });
+  const sources = docs.map((d, i) => ({ n: i + 1, id: d.id, title: d.title, via: via[i] }));
+  // who decided the answer: the advice rule, the writer model, or nobody (no documents)
+  const trace = (actor, who, extra = {}) => ({ question: q, actor, who, sources, ...extra });
   const cite = (ns) =>
     ns
       .map((n) => docs[n - 1])
@@ -256,9 +262,10 @@ export async function ask({ store, search, config, deps, question, personId = nu
   // advice: the fixed answer, with only the documents the question is about (the medicine or the test it names), to bring along
   if (isAdvice(q)) {
     const about = adviceDocs(store, q, docs, fromValues).slice(0, 4);
-    return { ok: true, answer: ADVICE_ANSWER[outLang], found: true, advice: true, citations: cite(about.map((d) => docs.indexOf(d) + 1)), ms: deps.now() - t0 };
+    return { ok: true, answer: ADVICE_ANSWER[outLang], found: true, advice: true, citations: cite(about.map((d) => docs.indexOf(d) + 1)), ms: deps.now() - t0, trace: trace('rule', 'advice-question') };
   }
-  if (!docs.length) return { ok: true, answer: null, found: false, advice: false, citations: [], ms: deps.now() - t0 };
+  if (!docs.length) return { ok: true, answer: null, found: false, advice: false, citations: [], ms: deps.now() - t0, trace: trace('rule', 'no-documents') };
+  const byModel = (extra) => trace('model', config.qvac.writer, { model: config.qvac.writer, prompt: ASK_PROMPT_ID, ...extra });
 
   const today = new Date(deps.now()).toISOString().slice(0, 10);
   const r = await complete({
@@ -277,7 +284,7 @@ export async function ask({ store, search, config, deps, question, personId = nu
   if (!r.ok) return { ok: false, status: 502, error: r.error };
   const a = parseAnswer(r.content);
   if (!a) return { ok: false, status: 502, error: 'the model gave no answer' };
-  if (a.advice) return { ok: true, answer: ADVICE_ANSWER[outLang], found: true, advice: true, citations: cite(adviceDocs(store, q, docs, fromValues).slice(0, 4).map((d) => docs.indexOf(d) + 1)), ms: deps.now() - t0 };
+  if (a.advice) return { ok: true, answer: ADVICE_ANSWER[outLang], found: true, advice: true, citations: cite(adviceDocs(store, q, docs, fromValues).slice(0, 4).map((d) => docs.indexOf(d) + 1)), ms: deps.now() - t0, trace: byModel({ modelSaid: 'advice' }) };
   // renumber the cited documents 1..n in the order they appear, and drop numbers that point nowhere
   const ns = citedNumbers(a.answer).filter((n) => docs[n - 1]);
   const map = new Map(ns.map((n, i) => [n, i + 1]));
@@ -288,5 +295,5 @@ export async function ask({ store, search, config, deps, question, personId = nu
       .filter(Boolean);
     return kept.length ? kept.map((k) => `[${k}]`).join('') : '';
   });
-  return { ok: true, answer: answer.trim(), found: a.found && ns.length > 0, advice: false, citations: cite(ns), ms: deps.now() - t0 };
+  return { ok: true, answer: answer.trim(), found: a.found && ns.length > 0, advice: false, citations: cite(ns), ms: deps.now() - t0, trace: byModel() };
 }

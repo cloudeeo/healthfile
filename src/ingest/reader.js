@@ -5,6 +5,7 @@ import { complete, extractJson } from '../llm/client.js';
 import { KINDS } from '../store.js';
 import { toMeasurement, analyteOf } from '../analytes.js';
 import { implausible, fits } from '../../public/plausible.js';
+import { fingerprint } from '../trace.js';
 
 export const READER_SYSTEM =
   'You read medical and administrative documents for a family archive. ' +
@@ -121,17 +122,28 @@ export function normalisePage(raw) {
   // tabs and runs of spaces are layout, not text (a loop of tabs is how the reader once ran out of tokens)
   const text = typeof o.text === 'string' ? o.text.replace(/\t+/g, ' | ').replace(/ {2,}/g, ' ').replace(/(?: \| )+$/gm, '').trim().slice(0, 40_000) : '';
   const read = typeof o.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.date.trim()) ? o.date.trim() : null;
+  // what the rules below change in what the model read, for the trace
+  const rules = [];
   const date = dayFirst(read, text);
+  if (date !== read) rules.push({ rule: 'day-first-date', field: 'date', before: read, after: date });
   const kind = KINDS.includes(o.kind) ? o.kind : 'other';
+  if (o.kind != null && kind !== o.kind) rules.push({ rule: 'unknown-kind', field: 'kind', before: String(o.kind).slice(0, 40), after: kind });
   const language = LANGS.has(o.language) ? o.language : 'other';
   const arr = (v) => (Array.isArray(v) ? v : []);
-  const values = realign(splitBloodPressure(
-    arr(o.values)
-      .filter((v) => v && typeof v === 'object' && typeof v.name === 'string' && v.name.trim())
-      .slice(0, 200)
-      .map((v) => ({ name: v.name.trim().slice(0, 120), value: v.value == null ? null : String(v.value).trim().slice(0, 40), unit: str(v.unit, 30), reference: rangeOf(v.reference), flag: str(v.flag, 8) })),
-    language,
-  ));
+  const read_ = arr(o.values)
+    .filter((v) => v && typeof v === 'object' && typeof v.name === 'string' && v.name.trim())
+    .slice(0, 200)
+    .map((v) => ({ name: v.name.trim().slice(0, 120), value: v.value == null ? null : String(v.value).trim().slice(0, 40), unit: str(v.unit, 30), reference: rangeOf(v.reference), flag: str(v.flag, 8) }));
+  const split = splitBloodPressure(read_, language);
+  if (split.length !== read_.length) {
+    const pairs = read_.filter((v) => !split.includes(v));
+    rules.push({ rule: 'split-blood-pressure', field: 'values', before: pairs.map((v) => `${v.name} ${v.value}`), after: split.filter((v) => !read_.includes(v)).map((v) => `${v.name} ${v.value}`) });
+  }
+  const values = realign(split);
+  if (values !== split) {
+    const moved = values.map((v, i) => [split[i], v]).filter(([a, b]) => a.name !== b.name);
+    rules.push({ rule: 'realign-names', field: 'values', before: moved.map(([a]) => `${a.name} ${a.value ?? ''}`.trim()), after: moved.map(([, b]) => `${b.name} ${b.value ?? ''}`.trim()) });
+  }
   const medications = arr(o.medications)
     .filter((m) => m && typeof m === 'object' && typeof m.name === 'string' && m.name.trim())
     .slice(0, 50)
@@ -153,6 +165,7 @@ export function normalisePage(raw) {
     medications,
     followUps,
     amount,
+    rules,
   };
 }
 
@@ -189,11 +202,23 @@ export function repeats(c) {
   return false;
 }
 
+/** Fingerprints of the two prompts, so the trace says which wording read a page. */
+export const READER_PROMPT_ID = fingerprint(READER_SYSTEM + '\n' + READER_PROMPT);
+export const REPAIR_PROMPT_ID = fingerprint(REPAIR_PROMPT);
+
 export async function readPage({ qvac, deps, dataUrl, timeoutMs, signal }) {
   const t0 = deps.now();
+  // every model call made for this page, in order: the trace shows them all
+  const calls = [];
+  const note = async (model, role, temperature, prompt, p) => {
+    const t = deps.now();
+    const r = await p;
+    calls.push({ model, role, temperature, prompt, ms: deps.now() - t, finish: r.ok ? (r.finish ?? null) : null, error: r.ok ? null : String(r.error).slice(0, 200) });
+    return r;
+  };
   const ask = async (temperature) => {
     const call = (extra) =>
-      complete({
+      note(qvac.reader, 'read', temperature, READER_PROMPT_ID, complete({
         qvac,
         deps,
         model: qvac.reader,
@@ -207,7 +232,7 @@ export async function readPage({ qvac, deps, dataUrl, timeoutMs, signal }) {
         signal,
         extra,
         until: looping,
-      });
+      }));
     if (stopRefused) return call({});
     const r = await call({ stop: LOOP_STOPS });
     // a server that does not take `stop` gets the request without it, from now on
@@ -217,10 +242,10 @@ export async function readPage({ qvac, deps, dataUrl, timeoutMs, signal }) {
     }
     return r;
   };
-  const done = (raw, extra = {}) => ({ ok: true, page: normalisePage(raw), raw, ms: deps.now() - t0, repaired: false, ...extra });
+  const done = (raw, extra = {}) => ({ ok: true, page: normalisePage(raw), raw, ms: deps.now() - t0, repaired: false, calls, ...extra });
 
   let r = await ask(0);
-  if (!r.ok) return { ok: false, error: r.error, ms: deps.now() - t0 };
+  if (!r.ok) return { ok: false, error: r.error, ms: deps.now() - t0, calls };
   let raw = extractJson(r.content);
   if (raw) return done(raw, { finish: r.finish ?? null });
 
@@ -245,14 +270,14 @@ export async function readPage({ qvac, deps, dataUrl, timeoutMs, signal }) {
     if (r.finish === 'length' || r.finish === 'stopped') {
       const head = salvageHeader(r.content);
       if (head) return done(head, { repaired: true, partial: true, finish: 'length' });
-      return { ok: false, error: 'the page is too long for the reader', ms: deps.now() - t0 };
+      return { ok: false, error: 'the page is too long for the reader', ms: deps.now() - t0, calls };
     }
   }
   // Not JSON at all: a second pass with the text model, which only has to fix it.
-  const fix = await complete({ qvac, deps, model: qvac.writer, messages: [{ role: 'user', content: REPAIR_PROMPT + r.content.slice(0, 30_000) }], maxTokens: 6000, temperature: 0, timeoutMs, signal });
+  const fix = await note(qvac.writer, 'repair', 0, REPAIR_PROMPT_ID, complete({ qvac, deps, model: qvac.writer, messages: [{ role: 'user', content: REPAIR_PROMPT + r.content.slice(0, 30_000) }], maxTokens: 6000, temperature: 0, timeoutMs, signal }));
   raw = fix.ok ? extractJson(fix.content) : null;
-  if (raw) return done(raw, { repaired: true, finish: r.finish ?? null });
-  return { ok: false, error: 'the reader did not return JSON', ms: deps.now() - t0 };
+  if (raw) return done(raw, { repaired: true, repairedBy: qvac.writer, finish: r.finish ?? null });
+  return { ok: false, error: 'the reader did not return JSON', ms: deps.now() - t0, calls };
 }
 
 /**

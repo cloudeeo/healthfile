@@ -312,3 +312,15 @@ button.mic[data-mode="busy"] { opacity: 0.6; cursor: default; animation: pulse 1
 
 .field.aliases { max-width: 420px; }
 .field.aliases input { width: 100%; box-sizing: border-box; }
+
+/* Decision history */
+.history { margin-top: 12px; }
+.decisions { list-style: none; margin: 0; padding: 0; }
+.decisions li { border-left: 3px solid var(--rule); padding: 6px 0 6px 10px; margin: 0 0 6px; font-size: 14px; }
+.decisions li.model { border-left-color: var(--accent); }
+.decisions li.rule { border-left-color: #c29b1a; }
+.decisions li.person { border-left-color: #1baf7a; }
+.decisions .when { color: var(--ink-3); font-size: 12px; }
+.decisions .change { margin: 2px 0; word-break: break-word; }
+.decisions .stamp { color: var(--ink-3); font-size: 11px; font-family: ui-monospace, monospace; }
+.decisions .hint { margin: 2px 0; }

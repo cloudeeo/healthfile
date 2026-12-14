@@ -118,7 +118,7 @@ export async function listModels({ qvac, deps, timeoutMs = 5000 }) {
       return { ok: false, error: `HTTP ${res.status}` };
     }
     const j = await res.json();
-    return { ok: true, models: (j?.data ?? []).map((m) => ({ id: String(m.id), state: m.state ?? 'ready' })) };
+    return { ok: true, models: (j?.data ?? []).map((m) => ({ id: String(m.id), state: m.state ?? 'ready', created: Number.isFinite(m.created) ? m.created : null })) };
   } catch (e) {
     return { ok: false, error: describe(e, timeoutMs) };
   }

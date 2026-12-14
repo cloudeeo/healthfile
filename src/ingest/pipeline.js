@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { renderPages, imageSize, sniff, ACCEPTED } from './pages.js';
 import { readPage, mergePages } from './reader.js';
+import { fingerprint } from '../trace.js';
 
 export class Ingestor {
   /**
@@ -15,10 +16,12 @@ export class Ingestor {
    * @param {object} o.config
    * @param {object} o.deps
    * @param {import('../llm/queue.js').SlotQueue} o.queue
+   * @param {import('../trace.js').Trace} [o.trace]
    * @param {(line: string) => void} [o.log]
    */
-  constructor({ store, config, deps, queue, log = console.log }) {
+  constructor({ store, config, deps, queue, trace = null, log = console.log }) {
     this.store = store;
+    this.trace = trace;
     this.config = config;
     this.deps = deps;
     this.queue = queue;
@@ -48,6 +51,7 @@ export class Ingestor {
     const dir = this.docDir(doc.id);
     await this.deps.mkdir(dir);
     await this.deps.writeFile(join(dir, `original.${ACCEPTED[mime]}`), buffer, { mode: 0o600 });
+    if (personId) await this.note({ documentId: doc.id, step: 'person', field: 'person', actor: 'person', who: 'uploader', after: this.personRef(personId) });
     this.read(doc.id, mime).catch((e) => this.log(`[ingest] ${doc.id}: ${e?.message || e}`));
     return { ok: true, document: this.store.getDocument(doc.id) };
   }
@@ -74,7 +78,8 @@ export class Ingestor {
         if (ctrl.signal.aborted) throw new Error('cancelled');
         const file = join(dir, `page-${p}.jpg`);
         const size = await imageSize(this.deps, file);
-        const dataUrl = `data:image/jpeg;base64,${(await this.deps.readFile(file)).toString('base64')}`;
+        const bytes = await this.deps.readFile(file);
+        const dataUrl = `data:image/jpeg;base64,${bytes.toString('base64')}`;
         const release = await this.queue.acquire(this.config.qvac.reader, { signal: ctrl.signal });
         this.deps.setHint?.(`${doc.originalName} page ${p}`); // mock mode only: which page is being read (set inside the slot)
         let r;
@@ -83,6 +88,7 @@ export class Ingestor {
         } finally {
           release();
         }
+        await this.notePage(id, p, fingerprint(bytes), r);
         if (!r.ok) throw new Error(`page ${p}: ${r.error}`);
         if (r.repaired) repaired++;
         readingMs += r.ms ?? 0;
@@ -92,6 +98,7 @@ export class Ingestor {
       }
       const merged = mergePages(pages);
       const current = this.store.getDocument(id);
+      const guessed = current.personId ? null : guessPerson(this.store.listPeople(), merged.personHint);
       this.store.updateDocument(id, {
         state: 'review',
         kind: merged.kind,
@@ -104,8 +111,9 @@ export class Ingestor {
         reader_model: this.config.qvac.reader,
         reader_ms: readingMs || this.deps.now() - t0,
         // keep a person the uploader chose; otherwise try to match the printed name
-        person_id: current.personId ?? guessPerson(this.store.listPeople(), merged.personHint),
+        person_id: current.personId ?? guessed,
       });
+      await this.noteMerge(id, pages, merged, current.personId ? null : { guessed });
       this.store.replaceMeasurements(id, merged.measurements);
       this.store.replaceItems(id, 'medication', merged.medications);
       this.store.replaceItems(id, 'follow_up', merged.followUps);
@@ -114,10 +122,62 @@ export class Ingestor {
     } catch (e) {
       const msg = String(e?.message || e).slice(0, 300);
       this.store.updateDocument(id, { state: msg === 'cancelled' ? 'failed' : 'failed', error: msg });
+      await this.note({ documentId: id, step: 'failed', actor: 'app', who: 'healthfile', detail: { error: msg } });
       this.log(`[ingest] ${id} failed: ${msg}`);
     } finally {
       this.running.delete(id);
     }
+  }
+
+  // The trace ------------------------------------------------------------------
+
+  async note(row) {
+    if (this.trace && this.store.getDocument(row.documentId)) await this.trace.record(row);
+  }
+
+  personRef(id) {
+    const p = id ? this.store.getPerson(id) : null;
+    return p ? { id: p.id, name: p.name } : null;
+  }
+
+  /** What the models made of one page, then what the rules changed in it. */
+  async notePage(id, n, input, r) {
+    const repairs = (r.calls ?? []).filter((c) => c.role === 'repair');
+    const reads = (r.calls ?? []).filter((c) => c.role === 'read');
+    const pg = r.ok ? r.page : null;
+    await this.note({
+      documentId: id,
+      step: 'read',
+      page: n,
+      actor: 'model',
+      model: this.config.qvac.reader,
+      prompt: reads[0]?.prompt ?? null,
+      input,
+      after: pg && { kind: pg.kind, date: pg.date, language: pg.language, personHint: pg.personHint, issuer: pg.issuer, title: pg.title, values: pg.values.length, medications: pg.medications.length, followUps: pg.followUps.length, amount: pg.amount },
+      detail: { attempts: reads.map(({ temperature, ms, finish, error }) => ({ temperature, ms, finish, error })), repaired: !!r.repaired, partial: !!r.partial, error: r.ok ? null : r.error },
+      ms: reads.reduce((t, c) => t + c.ms, 0),
+    });
+    for (const c of repairs) {
+      await this.note({ documentId: id, step: 'repair', page: n, actor: 'model', model: c.model, prompt: c.prompt, detail: { why: 'the reader did not return JSON', finish: c.finish, error: c.error, fixed: r.ok }, ms: c.ms });
+    }
+    for (const x of pg?.rules ?? []) {
+      await this.note({ documentId: id, step: 'rule', page: n, field: x.field, actor: 'rule', who: x.rule, before: x.before, after: x.after });
+    }
+  }
+
+  /** How the pages became one document, and whose it was taken to be. */
+  async noteMerge(id, pages, merged, person) {
+    if (pages.length > 1) {
+      for (const [field, how] of [['kind', 'most common kind among the pages'], ['date', 'first page with a date']]) {
+        const seen = [...new Set(pages.map((p) => p[field]).filter((v) => v && v !== 'other'))];
+        if (seen.length > 1) await this.note({ documentId: id, step: 'rule', field, actor: 'rule', who: 'merge-pages', before: seen, after: merged[field], detail: { how } });
+      }
+    }
+    if (person) {
+      await this.note({ documentId: id, step: 'person', field: 'person', actor: 'rule', who: 'person-from-printed-name', before: merged.personHint, after: this.personRef(person.guessed), detail: person.guessed ? null : { why: merged.personHint ? 'no single person matches the printed name' : 'no name printed' } });
+    }
+    const d = this.store.getDocument(id);
+    await this.note({ documentId: id, step: 'proposed', actor: 'app', who: 'healthfile', after: { kind: d.kind, date: d.date, title: d.title, issuer: d.issuer, person: this.personRef(d.personId), values: merged.measurements.length, medications: merged.medications.length, followUps: merged.followUps.length, amount: merged.amount }, detail: { pages: pages.length } });
   }
 
   cancel(id) {

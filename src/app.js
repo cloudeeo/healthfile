@@ -79,9 +79,9 @@ const str = (v, max = 200) => (typeof v === 'string' && v.trim() ? v.trim().slic
 const isoDate = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
 
 /**
- * @param {object} o  { config, store, ingestor, deps, search }
+ * @param {object} o  { config, store, ingestor, deps, search, trace }
  */
-export function createHandler({ config, store, ingestor, deps, search }) {
+export function createHandler({ config, store, ingestor, deps, search, trace = null }) {
   let modelsCache = { at: 0, value: null };
   async function models() {
     if (deps.now() - modelsCache.at < 5000 && modelsCache.value) return modelsCache.value;
@@ -165,11 +165,16 @@ export function createHandler({ config, store, ingestor, deps, search }) {
     if (!d) return { status: 404, body: { error: 'not found' } };
     const fields = {};
     const edited = new Set(d.editedFields ?? []);
+    // for the trace: each field changed now, with its value before and after
+    const changes = [];
     // only what differs from what was read counts as edited by hand
     const set = (k, v, col = k) => {
       if (v === undefined) return;
       fields[col] = v;
-      if ((d[k] ?? null) !== (v ?? null)) edited.add(k);
+      if ((d[k] ?? null) !== (v ?? null)) {
+        edited.add(k);
+        changes.push(k === 'personId' ? { field: 'person', before: personRef(d.personId), after: personRef(v) } : { field: k, before: d[k] ?? null, after: v ?? null });
+      }
     };
     if ('personId' in body) {
       if (body.personId !== null && !store.getPerson(body.personId)) return { status: 400, body: { error: 'unknown person' } };
@@ -196,14 +201,45 @@ export function createHandler({ config, store, ingestor, deps, search }) {
         rows.push({ ...row, id: typeof m.id === 'string' ? m.id : undefined, edited: !!m.edited });
       }
       const key = (list) => JSON.stringify(list.map((r) => [r.name, r.value, r.unit ?? null, r.reference ?? null]));
-      const before = key(fullDocument(id).measurements ?? []);
+      const old = fullDocument(id).measurements ?? [];
       store.replaceMeasurements(id, rows);
-      if (key(fullDocument(id).measurements ?? []) !== before) edited.add('measurements');
+      const now = fullDocument(id).measurements ?? [];
+      if (key(now) !== key(old)) {
+        edited.add('measurements');
+        changes.push({ field: 'values', ...valuesDiff(old, now) });
+      }
     }
     fields.edited_fields = [...edited];
     store.updateDocument(id, fields);
     store.syncMeasurements(id);
-    return { status: 200, body: fullDocument(id) };
+    return { status: 200, body: fullDocument(id), changes };
+  }
+
+  function personRef(pid) {
+    const x = pid ? store.getPerson(pid) : null;
+    return x ? { id: x.id, name: x.name } : null;
+  }
+
+  /** The review's changes to a document, one row per field. */
+  async function noteEdits(id, changes) {
+    for (const c of changes ?? []) await trace?.record({ documentId: id, step: 'edit', field: c.field, actor: 'person', who: 'reviewer', before: c.before, after: c.after });
+  }
+
+  /** The filing receipt: what was read, what it was filed as, by which models, under which version. */
+  async function noteFiled(id) {
+    const d = store.getDocument(id);
+    const decisions = store.listDecisions(id);
+    const models = [...new Set(decisions.filter((x) => x.actor === 'model').map((x) => (x.modelFile ? `${x.who} (${x.modelFile})` : x.who)))];
+    const rules = [...new Set(decisions.filter((x) => x.actor === 'rule').map((x) => x.who))];
+    await trace?.record({
+      documentId: id,
+      step: 'filed',
+      actor: 'person',
+      who: 'reviewer',
+      input: store.documentSha256(id)?.slice(0, 16) ?? null,
+      after: { kind: d.kind, date: d.date, title: d.title, issuer: d.issuer, person: personRef(d.personId), values: store.listMeasurements({ documentId: id }).length },
+      detail: { original: d.originalName, pages: d.pages, models, rules, editedByHand: d.editedFields ?? [] },
+    });
   }
 
   return async function handler(req, res) {
@@ -253,10 +289,38 @@ export function createHandler({ config, store, ingestor, deps, search }) {
         if (personId && !store.getPerson(personId)) return sendJson(res, 400, { error: 'unknown person' });
         const r = await ask({ store, search, config, deps, question: b.question, personId, lang: str(b.lang, 5) });
         if (!r.ok) return sendJson(res, r.status, { error: r.error });
-        const { ok, ...body } = r;
+        const { ok, trace: how, ...body } = r;
         // the language the answer is in, for reading it aloud
         body.lang = questionLang(b.question) ?? (LANGS.includes(b.lang) ? b.lang : config.lang);
+        body.askId = await trace?.recordAsk({
+          question: how.question,
+          lang: body.lang,
+          personId,
+          voiceModel: str(b.voiceModel, 60),
+          actor: how.actor,
+          who: how.who,
+          model: how.model,
+          prompt: how.prompt,
+          answer: body.answer,
+          found: body.found,
+          advice: body.advice,
+          sources: how.sources,
+          citations: body.citations.map((c) => ({ n: c.n, id: c.id, title: c.title })),
+          ms: body.ms,
+        });
         return sendJson(res, 200, body);
+      }
+
+      // The questions asked, newest first; the family can forget one or all of them
+      if (p === '/api/asks') {
+        if (m === 'GET') return sendJson(res, 200, { asks: store.listAsks({ limit: Math.min(500, Number(url.searchParams.get('limit')) || 100) }) });
+        if (m === 'DELETE') return sendJson(res, 200, { removed: store.removeAsks() });
+        return send(res, 405, 'method not allowed', { Allow: 'GET, DELETE', 'Content-Type': 'text/plain' });
+      }
+      mm = /^\/api\/asks\/(\d+)$/.exec(p);
+      if (mm) {
+        if (m === 'DELETE') return sendJson(res, 200, { removed: store.removeAsks(Number(mm[1])) });
+        return send(res, 405, 'method not allowed', { Allow: 'DELETE', 'Content-Type': 'text/plain' });
       }
 
       // Voice: a spoken question to text, an answer to speech
@@ -317,7 +381,7 @@ export function createHandler({ config, store, ingestor, deps, search }) {
         }
         return send(res, 405, 'method not allowed', { Allow: 'GET, POST', 'Content-Type': 'text/plain' });
       }
-      mm = /^\/api\/documents\/([0-9a-f-]{36})(?:\/(confirm|reread|original|page-\d+\.jpg|ask))?$/.exec(p);
+      mm = /^\/api\/documents\/([0-9a-f-]{36})(?:\/(confirm|reread|original|page-\d+\.jpg|ask|trace))?$/.exec(p);
       if (mm) {
         const id = mm[1];
         const sub = mm[2];
@@ -327,6 +391,7 @@ export function createHandler({ config, store, ingestor, deps, search }) {
           const b = await jsonBody(req, res);
           if (!b) return;
           const r = applyEdits(id, b);
+          await noteEdits(id, r.changes);
           return sendJson(res, r.status, r.body);
         }
         if (!sub && m === 'DELETE') return sendJson(res, 200, { ok: await ingestor.remove(id) });
@@ -337,14 +402,20 @@ export function createHandler({ config, store, ingestor, deps, search }) {
           if (d.state !== 'review' && d.state !== 'filed') return sendJson(res, 409, { error: `document is ${d.state}` });
           const r = applyEdits(id, b);
           if (r.status !== 200) return sendJson(res, r.status, r.body);
+          await noteEdits(id, r.changes);
           store.updateDocument(id, { state: 'filed', reviewed_at: new Date(deps.now()).toISOString() });
+          await noteFiled(id);
           search?.index(id).catch(() => {});
           return sendJson(res, 200, fullDocument(id));
         }
         if (sub === 'reread' && m === 'POST') {
+          const d = store.getDocument(id);
+          // what the document was before it is read again: the new reading does not erase it
+          await trace?.record({ documentId: id, step: 'reread', actor: 'person', who: 'reviewer', before: { state: d.state, kind: d.kind, date: d.date, title: d.title, person: personRef(d.personId), values: store.listMeasurements({ documentId: id }).length, readBy: d.readerModel } });
           ingestor.read(id).catch(() => {});
           return sendJson(res, 202, store.getDocument(id));
         }
+        if (sub === 'trace' && m === 'GET') return sendJson(res, 200, { decisions: store.listDecisions(id), asks: store.listAsks({ documentId: id, limit: 50 }) });
         if ((sub === 'original' || sub?.startsWith('page-')) && (m === 'GET' || m === 'HEAD')) return serveDocFile(res, id, sub);
         return send(res, 405, 'method not allowed', { 'Content-Type': 'text/plain' });
       }
@@ -358,4 +429,24 @@ export function createHandler({ config, store, ingestor, deps, search }) {
       else res.end();
     }
   };
+}
+
+/** What review changed in the values table: rows added, removed, and changed (by name). */
+export function valuesDiff(before, after) {
+  const show = (r) => `${r.name} ${r.value ?? ''}${r.unit ? ` ${r.unit}` : ''}`.trim();
+  const byId = new Map(before.map((r) => [r.id, r]));
+  const kept = new Set();
+  const changed = [];
+  const added = [];
+  for (const r of after) {
+    const old = byId.get(r.id) ?? before.find((x) => !kept.has(x.id) && x.name === r.name);
+    if (!old) {
+      added.push(show(r));
+      continue;
+    }
+    kept.add(old.id);
+    if (show(old) !== show(r) || (old.reference ?? null) !== (r.reference ?? null)) changed.push([show(old), show(r)]);
+  }
+  const removed = before.filter((r) => !kept.has(r.id)).map(show);
+  return { before: { changed: changed.map((c) => c[0]), removed }, after: { changed: changed.map((c) => c[1]), added } };
 }

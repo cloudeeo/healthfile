@@ -257,6 +257,20 @@ Documents land in "To review"; nothing is filed without a look.
 3. Pages are merged; values are normalised (decimal comma, `< 0.5`, ranges `3.5 - 5.1`, `< 200`), matched to a table of about 60 common analytes with their Italian, French and English names so series line up across labs, and flagged against the reference when the lab printed no flag.
 4. The document waits for review: the page image beside the fields and a table of values, every cell editable, rows removable. Corrections are stored as such and count in the measurements. Confirming files the document and embeds its text for search.
 
+## The record of its own decisions
+
+"The model filed it" is a state you end up trusting, months later, when someone else looks for the discharge letter or you dispute an invoice the system read. So every decision about a document leaves a row that is appended and never changed:
+
+- **who decided**: a model (its name in `qvac serve`, the GGUF file behind that name, and when the server loaded it), a rule of the code (`day-first-date`, `split-blood-pressure`, `realign-names`, `unknown-kind`, `merge-pages`, `person-from-printed-name`), or a person in review;
+- **what**: each page as read (kind, date, printed name, issuer, title, how many values), every retry and repair, each field a rule or a person changed with its value before and after;
+- **under which versions**: the app's version and git commit, a fingerprint of the prompt, and a fingerprint of the page image or the original file.
+
+Confirming a document writes its filing receipt: what it was filed as, from which original, by which models and rules, and which fields were corrected by hand. Indexing records the embedder and the chunks. Reading again records what the document was before; the old rows stay. The rows go only when the document is deleted.
+
+Questions to Ask are saved too, with the answer, who decided it (the writer model, or the rule that sends advice questions to the doctor), the prompt's fingerprint, the documents put in front of the model and how each got there (values table, passage, kind named, index), the ones cited, and the speech model when the question was spoken. The page shows the history under each document and the earlier questions under Ask, where they can be forgotten one by one or all at once. Removing a document removes its links to questions, not the questions.
+
+The file names come from `qvac serve`'s config (`QVAC_CONFIG`, default `~/qvac-lab/qvac.config.json`; only the file name is kept, never the path). `TRACE=0` turns the record off.
+
 ## API
 
 - `GET /api/status`: counts, the models and their state, `outboundCalls: 0`.
@@ -264,6 +278,8 @@ Documents land in "To review"; nothing is filed without a look.
 - `POST /api/documents` with the file as the body, `X-File-Name` and optional `X-Person-Id` headers; `202` with the document in state `reading`, `409` with the existing document when the same file is already in the archive.
 - `GET /api/documents?person=&state=&kind=`, `GET /api/documents/:id` (with pages, measurements, items), `PATCH` (review edits), `POST /api/documents/:id/confirm`, `POST /api/documents/:id/reread`, `DELETE`.
 - `GET /api/documents/:id/page-<n>.jpg`, `GET /api/documents/:id/original`.
+- `GET /api/documents/:id/trace`: the document's decisions in order, and the questions that used it.
+- `POST /api/ask`, `GET /api/asks?limit=`, `DELETE /api/asks` (all), `DELETE /api/asks/:id`.
 
 ## Measuring the reader
 
@@ -283,6 +299,7 @@ how the model's answer starts and ends, why it stopped, and what the app keeps.
 
 - All model calls go to `qvac serve` on loopback; there is no other network destination in the code, and the page shows "0 calls to the internet".
 - Files and the database live under `DATA_DIR` with mode 0700; originals are never rewritten; deleting asks twice and removes files and rows.
+- Questions asked and their answers are stored in the database (see [the record of its own decisions](#the-record-of-its-own-decisions)) and can be deleted from the page.
 - Logs carry document ids, page counts and timings, never text, values or names. Hosts, keys and invites are redacted from every JSON answer.
 - Access is by tailnet membership. Per-person access and encrypted backups are later milestones.
 

@@ -384,7 +384,7 @@ async function renderDoc({ id }) {
       el('div', { class: 'row-actions' },
         el('button', { type: 'button', class: 'chip primary', text: t('review.retry'), onclick: async () => (await api(`documents/${id}/reread`, { method: 'POST' }), render()) }),
         el('a', { class: 'chip', href: `api/documents/${id}/original`, target: '_blank', rel: 'noopener', text: t('doc.original') }),
-        deleteButton(d)));
+        deleteButton(d)), historyPanel(d));
   }
   return docEditor(d);
 }
@@ -499,9 +499,71 @@ function docEditor(d) {
     deleteButton(d));
 
   const right = el('div', { class: 'card' }, head, reviewing ? el('p', { class: 'hint', text: t('review.intro') }) : null, info, meta, values, ...extras.filter(Boolean),
-    el('details', {}, el('summary', { text: t('review.text') }), el('pre', { class: 'text-block', text: d.text || '' })), actions);
+    el('details', {}, el('summary', { text: t('review.text') }), el('pre', { class: 'text-block', text: d.text || '' })), historyPanel(d), actions);
   return el('div', { class: 'doc' }, pages, right);
 }
+
+// Decision history ------------------------------------------------------------
+
+/** A recorded value, short: null as a dash, lists joined, a person by name, objects as key: value. */
+function shortValue(v) {
+  if (v == null || v === '') return '—';
+  if (Array.isArray(v)) return v.length ? v.map(shortValue).join(', ') : '—';
+  if (typeof v === 'object') {
+    if ('name' in v && 'id' in v) return v.name;
+    if (v.changed || v.removed || v.added) return [...(v.changed ?? []), ...(v.removed ?? []).map((x) => `− ${x}`), ...(v.added ?? []).map((x) => `+ ${x}`)].join(', ') || '—';
+    return Object.entries(v).filter(([, x]) => x != null && x !== '' && x !== 0).map(([k, x]) => `${k}: ${shortValue(x)}`).join(' · ') || '—';
+  }
+  return String(v);
+}
+
+/** Who decided: a model (with the file behind its name), a rule, a person, the app. */
+function whoDecided(x) {
+  if (x.actor === 'model') return x.modelFile ? `${x.who} (${x.modelFile})` : x.who;
+  if (x.actor === 'rule') return t('trace.rule', { name: x.who });
+  if (x.actor === 'person') return x.who === 'uploader' ? t('trace.uploader') : t('trace.you');
+  return t('trace.app');
+}
+
+function decisionRow(x) {
+  const fmtTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+  const step = t(`trace.step.${x.step}`, { page: x.page ?? '' });
+  const change = x.before != null || x.after != null
+    ? (x.before != null && x.after != null ? `${x.field ? `${x.field}: ` : ''}${shortValue(x.before)} → ${shortValue(x.after)}` : `${x.field ? `${x.field}: ` : ''}${shortValue(x.after ?? x.before)}`)
+    : null;
+  const detail = x.detail ? shortValue(Object.fromEntries(Object.entries(x.detail).filter(([k]) => k !== 'attempts'))) : null;
+  const attempts = x.detail?.attempts?.length > 1 ? x.detail.attempts.map((a) => `T=${a.temperature} ${a.finish ?? a.error ?? ''}`.trim()).join(' / ') : null;
+  const stamp = [x.appVersion ? t('trace.versions', { v: x.appVersion }) : null, x.prompt ? `prompt ${x.prompt}` : null, x.input ? `input ${x.input}` : null, x.ms != null ? `${(x.ms / 1000).toFixed(1)} s` : null].filter(Boolean).join(' · ');
+  return el('li', { class: `decision ${x.actor}` },
+    el('div', {}, el('strong', { text: step }), ' · ', whoDecided(x), el('span', { class: 'when', text: ` · ${fmtTime(x.at)}` })),
+    change ? el('div', { class: 'change', text: change }) : null,
+    detail && detail !== '—' ? el('div', { class: 'hint', text: detail }) : null,
+    attempts ? el('div', { class: 'hint', text: attempts }) : null,
+    stamp ? el('div', { class: 'stamp', text: stamp }) : null);
+}
+
+/** The document's decisions and the questions that used it, loaded when opened. */
+function historyPanel(d) {
+  const body = el('div', {});
+  const box = el('details', { class: 'history' }, el('summary', { text: t('trace.title') }), body);
+  box.addEventListener('toggle', async () => {
+    if (!box.open || body.childElementCount) return;
+    try {
+      const { decisions, asks } = await api(`documents/${d.id}/trace`);
+      body.append(decisions.length ? el('ol', { class: 'decisions' }, decisions.map(decisionRow)) : el('p', { class: 'empty', text: t('trace.empty') }));
+      if (asks.length) {
+        body.append(el('h3', { text: t('trace.asks') }), el('ul', { class: 'decisions' }, asks.map((a) => el('li', {},
+          el('div', {}, el('strong', { text: a.question })),
+          el('div', { class: 'hint', text: [fmtDate(a.at), a.cited ? t('trace.cited') : t('trace.used'), t('ask.answeredBy', { who: askWho(a) })].join(' · ') })))));
+      }
+    } catch (e) {
+      body.append(el('p', { class: 'error', text: e.message }));
+    }
+  });
+  return box;
+}
+
+const askWho = (a) => (a.actor === 'model' ? (a.modelFile ? `${a.who} (${a.modelFile})` : a.who) : t('trace.rule', { name: a.who }));
 
 // Ask -------------------------------------------------------------------------
 
@@ -583,7 +645,7 @@ function renderAsk() {
     send.disabled = true;
     out.replaceChildren(answerCard(a));
     try {
-      a.result = await api('ask', { method: 'POST', body: { question, personId: a.personId, lang: getLang() } });
+      a.result = await api('ask', { method: 'POST', body: { question, personId: a.personId, lang: getLang(), voiceModel: heard?.model ?? null } });
     } catch (e) {
       a.error = e.message;
     }
@@ -615,7 +677,7 @@ function renderAsk() {
       if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
       paintMic('idle');
       if (!j.text) return;
-      await go(j.text, { heard: { ms: j.ms }, speak: true });
+      await go(j.text, { heard: { ms: j.ms, model: j.model }, speak: true });
     } catch (e) {
       paintMic('idle');
       toast(t('ask.micError', { error: e.message }));
@@ -651,7 +713,37 @@ function renderAsk() {
     }
   });
   const examples = el('p', { class: 'examples' }, el('span', { text: t('ask.examples') }), ['ask.ex1', 'ask.ex2', 'ask.ex3'].map((k) => el('button', { type: 'button', class: 'chip', text: t(k), onclick: () => go(t(k)) })));
-  return [el('section', { class: 'card' }, el('h2', {}, t('ask.title')), form, examples, el('p', { class: 'hint', text: t('ask.note') })), out];
+  return [el('section', { class: 'card' }, el('h2', {}, t('ask.title')), form, examples, el('p', { class: 'hint', text: t('ask.note') }), el('p', { class: 'hint', text: t('ask.saved') })), out, askHistory()];
+}
+
+/** The saved questions, newest first, each with who answered; forget one or all. */
+function askHistory() {
+  const body = el('div', {});
+  const box = el('details', { class: 'card history' }, el('summary', { text: t('ask.history') }), body);
+  const load = async () => {
+    body.replaceChildren();
+    try {
+      const { asks } = await api('asks?limit=100');
+      if (!asks.length) return body.append(el('p', { class: 'empty', text: t('ask.historyEmpty') }));
+      body.append(
+        el('ul', { class: 'decisions' }, asks.map((a) => el('li', {},
+          el('div', {}, el('strong', { text: a.question })),
+          a.answer ? el('div', { class: 'change', text: a.answer }) : null,
+          el('div', { class: 'hint' }, [fmtDate(a.at), t('ask.answeredBy', { who: askWho(a) }), a.voiceModel ? `🎤 ${a.voiceModel}` : null].filter(Boolean).join(' · '), ' ',
+            a.citations.map((c) => el('a', { class: 'cite', href: `#/doc/${c.id}`, title: c.title || '', text: c.n })),
+            ' ', el('button', { type: 'button', class: 'chip', text: t('ask.forget'), onclick: async () => (await api(`asks/${a.id}`, { method: 'DELETE' }), load()) })),
+          el('div', { class: 'stamp', text: [a.appVersion ? t('trace.versions', { v: a.appVersion }) : null, a.prompt ? `prompt ${a.prompt}` : null, `${(a.ms / 1000).toFixed(1)} s`].filter(Boolean).join(' · ') })))),
+        el('button', { type: 'button', class: 'chip danger', text: t('ask.forgetAll'), onclick: async () => {
+          if (!confirm(t('ask.forgetConfirm'))) return;
+          await api('asks', { method: 'DELETE' });
+          load();
+        } }));
+    } catch (e) {
+      body.append(el('p', { class: 'error', text: e.message }));
+    }
+  };
+  box.addEventListener('toggle', () => box.open && load());
+  return box;
 }
 
 // Person ----------------------------------------------------------------------

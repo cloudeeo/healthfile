@@ -12,7 +12,8 @@ import { Store } from './store.js';
 import { SlotQueue } from './llm/queue.js';
 import { Ingestor } from './ingest/pipeline.js';
 import { Search } from './search.js';
-import { createHandler } from './app.js';
+import { createHandler, ROOT } from './app.js';
+import { Trace, Models, appVersion } from './trace.js';
 
 export async function startServer(env = process.env, { log = console.log } = {}) {
   const config = loadConfig(env);
@@ -36,9 +37,11 @@ export async function startServer(env = process.env, { log = console.log } = {})
     loadTruth().family.people.forEach((p, i) => store.addPerson({ name: p.name, born: p.born, color: colors[i % colors.length] }));
   }
   const queue = new SlotQueue({ maxWaiting: 50, waitMs: 30 * 60_000 });
-  const ingestor = new Ingestor({ store, config, deps, queue, log });
-  const search = new Search({ store, config, deps, log });
-  const handler = createHandler({ config, store, ingestor, deps, search });
+  // the record of decisions: versions stamped on every row (TRACE=0 turns it off)
+  const trace = env.TRACE === '0' ? null : new Trace({ store, models: new Models({ qvac: config.qvac, deps, serveConfig: config.qvac.serveConfig }), version: appVersion(ROOT), log });
+  const ingestor = new Ingestor({ store, config, deps, queue, trace, log });
+  const search = new Search({ store, config, deps, trace, log });
+  const handler = createHandler({ config, store, ingestor, deps, search, trace });
   const server = http.createServer(handler);
   server.requestTimeout = 10 * 60_000;
   await new Promise((resolve, reject) => {
@@ -54,6 +57,7 @@ export async function startServer(env = process.env, { log = console.log } = {})
     deps,
     ingestor,
     search,
+    trace,
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections?.();

@@ -52,8 +52,9 @@ export function cosine(a, b) {
 }
 
 export class Search {
-  constructor({ store, config, deps, log = console.log }) {
+  constructor({ store, config, deps, trace = null, log = console.log }) {
     this.store = store;
+    this.trace = trace;
     this.config = config;
     this.deps = deps;
     this.log = log;
@@ -65,7 +66,9 @@ export class Search {
     if (!d || !d.text) return { ok: false, error: 'no text' };
     const header = [d.title, d.issuer, d.date].filter(Boolean).join(' · ');
     const chunks = chunkText(d.text).map((c) => ({ ...c, text: header ? `${header}\n${c.text}` : c.text }));
+    const t0 = this.deps.now();
     const r = await embed({ qvac: this.config.qvac, deps: this.deps, texts: chunks.map((c) => c.text) });
+    await this.trace?.record({ documentId: id, step: 'index', actor: 'model', model: this.config.qvac.embedder, detail: { chunks: chunks.length, embedded: r.ok, error: r.ok ? null : String(r.error).slice(0, 200) }, ms: this.deps.now() - t0 });
     if (!r.ok) {
       this.store.replaceChunks(id, chunks);
       this.log(`[search] ${id}: ${chunks.length} chunk(s) stored without vectors (${r.error})`);
